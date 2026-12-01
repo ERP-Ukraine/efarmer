@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     "name": "eFarmer Stock",
-    "version": "1.0",
+    "version": "18.0.1.2.1",
     "category": "Inventory",
     "author": "VentorTech",
     "website": "https://ventor.tech/",
@@ -9,6 +9,8 @@
     "depends": ["stock", "mrp"],
     "description": "",
     "data": [
+        "security/security.xml",
+        "security/ir.model.access.csv",
         "views/stock_production_lot_views.xml",
         "views/mrp_production_form_views.xml",
         "views/res_users_views.xml",
