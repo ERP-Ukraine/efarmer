@@ -14,12 +14,14 @@ from odoo.tests.common import new_test_user
 from odoo.tools import mute_logger
 
 from odoo.addons.zpl_label_designer.controllers import utils as controller_utils
+from odoo.addons.zpl_label_designer import utils_image
 from odoo.addons.zpl_label_designer.models import ir_actions_report
 
 from .common import TestZldCommon, TestZldHttpCommon
 
 
-# What the portal generates: a nested label, its offsets and a barcode with a calculated offset
+# What the portal generates: a nested label, its offsets, a barcode with a calculated offset
+# and an image field
 PORTAL_TEMPLATE = """
 <t t-name="zld-label-name">
     <t t-foreach="docs" t-as="doc">
@@ -37,6 +39,7 @@ PORTAL_TEMPLATE = """
         ^FD<t t-out="doc.create_date.strftime('%d.%m.%Y')"/>^FS
         ^FD<t t-out="time.strftime('%m/%d/%Y') if doc.display_name else ''"/>^FS
         ^FD<t t-esc="'{:.2f}'.format(doc.list_price or 0) + ' kg'"/>^FS
+        <t t-out="zld_image(doc, 'product_tmpl_id.image_1920', 10, 120, 100, 80, 'graphics', 90)"/>
         ^XZ
     </t>
 </t>
@@ -388,6 +391,17 @@ class TestZldSecurity(TestZldCommon):
         })
 
         self.assertIn('^XA', self.Label.browse(label_id).preview)
+
+    def test_image_path_reads_fields_only(self):
+        """
+        Test that the path of an image field reaches fields only. The path is a string in the
+        template, where the check of template expressions does not look
+        """
+        product = self.env['product.product'].create({'name': 'Test Product'})
+
+        for path in ('env.cr', 'env.user.image_1920', 'sudo', '_cr', '__class__'):
+            with self.subTest(path=path), self.assertRaises(KeyError):
+                utils_image.get_image_value(product, path)
 
     def test_report_name_expression_is_checked(self):
         """

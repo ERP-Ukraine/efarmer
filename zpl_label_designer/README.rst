@@ -7,6 +7,25 @@ Change Log
 
 |
 
+* 2.2.0 (2026-12-02)
+    - [NEW] Templates: start a label from a ready-made template, choosing your printer's resolution, the label name and an Odoo connection to a version the template supports; the templates customers create the most labels from come first.
+    - [NEW] Print images from Odoo fields with Photo/Graphics modes and right-angle rotation; requires Odoo 17 or later and the latest Label Designer PRO module.
+    - [NEW] A GS1-128 barcode's data can be put together in a dialog: choose what the barcode holds, such as the GTIN, the lot and the expiry date, and the field each one comes from.
+    - [NEW] A text, rectangle or line can print only when a field has a value, so an empty field leaves no caption, frame or gap on the label.
+    - [NEW] GS1-128 barcodes can follow GS1's rules: the GTIN gets its leading zeros, dates print as YYMMDD, an identifier whose field is empty is left out, and scanners can tell where a lot or serial number ends.
+    - [NEW] Barcodes can be EAN-13, EAN-8, UPC-A, ITF-14, GS1-128, Code 39 or Code 128 with long numbers printed narrower, with the readable text below, above or hidden.
+    - [NEW] Field values can be formatted without a formula: numbers with set decimal places and separators, dates in several styles including YYMMDD for GS1 barcodes, uppercase or shortened text.
+    - [NEW] A text can show the print date, the day the label is printed, in the time zone of the user who prints.
+    - [NEW] Text in the Condensed font can be narrow or wide: narrow fits a long name on a small label, wide makes a bold price or number.
+    - [NEW] Text can print inverted: white where it crosses a black shape and black elsewhere, for white text on black bars and badges.
+    - [IMP] Create a new Odoo connection when creating or duplicating a label, without leaving the form.
+    - [IMP] Rectangles can have rounded corners, from slightly rounded to half circles at the ends, for badges and soft frames.
+    - [IMP] Barcodes, QR codes and Data Matrix codes are drawn as codes on the label in the editor, at about the size they print, instead of as the field's name.
+    - [IMP] A notice asks to update the Odoo module when a connection runs a version without the latest security fix: it names each connection with the version to install and opens the connection to paste the new API key.
+    - [FIX] Making the font of a text larger no longer cuts the printed text off at the bottom: its frame grows with the font.
+    - [FIX] A label that was already deleted in Odoo can now be deleted in the designer too.
+    - [FIX] Fixed formulas with double quotes, such as doc.name or "x", failing when the label is published.
+
 * 2.1.0 (2026-11-09)
     - [BREAKING] ACTION REQUIRED: After the upgrade, copy the new key from "API key for the integration with Label Designer PRO" in the settings into "API key" of your connection in the designer: the upgrade replaces the key, and the designer can't connect until it has the new one. Do not use "Connect to Designer" for this: it creates a new connection. Printing is not affected.
     - [BREAKING] Changed formulas to only read and format values of the record and its related records: a formula that does more can be refused when the label is saved. Labels saved earlier keep printing.

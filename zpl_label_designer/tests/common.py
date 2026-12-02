@@ -1,11 +1,17 @@
 # Copyright 2026 VentorTech OU
 # See LICENSE file for full copyright and licensing details.
 
+import base64
 import difflib
+import io
+import re
 
 from contextlib import contextmanager
 from unittest.mock import patch
 from odoo.tests import common
+from PIL import Image
+
+from .. import utils_image
 
 
 STOCK_USER_GROUP = 'stock.group_stock_user'
@@ -13,6 +19,20 @@ BASE_INTERNAL_USER_GROUP = 'base.group_user'
 
 # ZPL template of a label as the Designer publishes it
 TEST_LABEL_QWEB = '<t><t t-foreach="docs" t-as="doc">^XA^FO50,50^FD<t t-out="doc.display_name"/>^FS^XZ</t></t>'
+
+# ^GF takes at most 99 999 bytes of image data
+GF_MAX_BYTES = 99999
+
+# One stripe of an image as the module prints it: ^FOx,y^GFA,bytes,bytes,bytes per row,data^FS
+ZPL_GRAPHIC_FIELD_REGEX = re.compile(r'\^FO(\d+),(\d+)\^GFA,(\d+),(\d+),(\d+),([^^]*)\^FS')
+
+# ZPL template of a label with an image field as the Designer publishes it.
+# The image frame is at x=10, y=20, 50x50 dots
+IMAGE_LABEL_QWEB = (
+    '<t><t t-foreach="docs" t-as="doc">'
+    '^XA<t t-out="zld_image(doc, \'{image_field}\', 10, 20, 50, 50, \'{mode}\', {rotation})"/>^XZ'
+    '</t></t>'
+)
 
 # Keep in sync with printnode_base/tests/common.py, down to SPEC_KEYS
 # (only there: self_readable and self_writeable in SPEC_KEYS)
@@ -90,6 +110,32 @@ class ZldCommonMixin:
 
         # Labels
         cls.label = cls._create_published_label('Test Label', 'product.product')
+
+    @classmethod
+    def _create_image_records(cls):
+        """
+        Create products and lots used only by image tests.
+        """
+        cls.product_with_image = cls.env['product.product'].create({
+            'name': 'Test Product With Image',
+            'image_1920': cls._image_value(Image.new('L', (60, 60))),
+        })
+        cls.product_without_image = cls.env['product.product'].create({
+            'name': 'Test Product Without Image',
+        })
+
+        # Lots are found in the order of their names. Only test lots have an internal reference,
+        # so a label with it is previewed with one of them
+        cls.lot_without_image = cls.env['stock.lot'].create({
+            'name': 'ZLD-0001',
+            'ref': 'Test Lot Without Image',
+            'product_id': cls.product_without_image.id,
+        })
+        cls.lot_with_image = cls.env['stock.lot'].create({
+            'name': 'ZLD-0002',
+            'ref': 'Test Lot With Image',
+            'product_id': cls.product_with_image.id,
+        })
 
     @classmethod
     def _create_published_label(cls, name, model):
@@ -175,6 +221,111 @@ class ZldCommonMixin:
                 for attribute in attributes
             ],
         })
+
+    @classmethod
+    def _create_label(
+        cls, model, image_field, label_fields, mode=utils_image.PHOTO_MODE, rotation=0
+    ):
+        """
+        Create a label of IMAGE_LABEL_QWEB as the Designer publishes it, with its preview
+        """
+        label_id = cls.env['zld.label']._create_label({
+            'name': 'Test Image Label',
+            'model': model,
+            'qweb_xml': IMAGE_LABEL_QWEB.format(
+                image_field=image_field, mode=mode, rotation=rotation),
+            'label_fields': label_fields,
+            'image_fields': [image_field],
+            'width': 2,
+            'height': 1,
+            'dpi': 203,
+            'orientation': 'normal',
+        })
+
+        return cls.env['zld.label'].browse(label_id)
+
+    def _get_label_image_zpl(self, value, mode=utils_image.PHOTO_MODE, rotation=0):
+        """
+        ZPL of the image in the frame of IMAGE_LABEL_QWEB
+        """
+        return utils_image.image_to_zpl(value, 10, 20, 50, 50, mode, rotation)
+
+    @staticmethod
+    def _image_value(image, image_format='PNG', **params):
+        """
+        Value of a Binary field holding the image: base64 of the saved file
+        """
+        buffer = io.BytesIO()
+        image.save(buffer, image_format, **params)
+        return base64.b64encode(buffer.getvalue())
+
+    def _open_image_value(self, value):
+        """
+        Pillow image of a Binary field value
+        """
+        return Image.open(io.BytesIO(base64.b64decode(value)))
+
+    def _decode_zpl_image(self, zpl):
+        """
+        Bitmap printed by the ^FO + ^GFA commands of an image, as a Pillow '1' image where a set
+        pixel is a black dot. Its width includes the padding bits of the last byte of each row.
+
+        Checks that nothing but the image commands is printed, that the stripes follow each other
+        and that their byte counts match the data.
+        """
+        matches = list(ZPL_GRAPHIC_FIELD_REGEX.finditer(zpl))
+        self.assertTrue(matches, 'No image in the ZPL')
+        self.assertEqual(''.join(match.group(0) for match in matches), zpl, 'ZPL contains only image commands')
+
+        x, y, bytes_per_row = (int(matches[0].group(i)) for i in (1, 2, 5))
+        data = b''
+        for match in matches:
+            stripe_x, stripe_y, total, count, stripe_bytes_per_row = map(int, match.groups()[:5])
+            self.assertEqual(
+                (stripe_x, stripe_y, stripe_bytes_per_row),
+                (x, y + len(data) // bytes_per_row, bytes_per_row),
+                'Stripes must keep their width and follow each other without gaps',
+            )
+            self.assertEqual(total, count, 'Both ZPL byte counts must agree')
+            self.assertLessEqual(total, GF_MAX_BYTES, 'Each stripe must fit the ZPL byte limit')
+
+            stripe = self._decode_zpl_compression(match.group(6), bytes_per_row)
+            self.assertEqual(len(stripe), total, 'The declared byte count must match the decoded stripe')
+            data += stripe
+
+        return Image.frombytes('1', (bytes_per_row * 8, len(data) // bytes_per_row), data)
+
+    def _decode_zpl_compression(self, data, bytes_per_row):
+        """
+        Bytes of ^GFA data written in the ZPL compression
+        """
+        row_length = bytes_per_row * 2
+        rows, row, count = [], '', 0
+        for char in data:
+            if 'G' <= char <= 'Y':
+                count += ord(char) - ord('F')
+                continue
+            if 'g' <= char <= 'z':
+                count += (ord(char) - ord('f')) * 20
+                continue
+
+            if char == ',':
+                row = row.ljust(row_length, '0')
+            elif char == '!':
+                row = row.ljust(row_length, 'F')
+            elif char == ':':
+                row = rows[-1]
+            else:
+                row += char * (count or 1)
+                count = 0
+
+            if len(row) == row_length:
+                rows.append(row)
+                row = ''
+
+        self.assertEqual(row, '', 'The last row of the data is incomplete')
+
+        return bytes.fromhex(''.join(rows))
 
     # Keep in sync with printnode_base/tests/common.py
     def _create_patch_object(self, target, attribute):

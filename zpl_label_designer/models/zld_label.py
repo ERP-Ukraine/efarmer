@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Union
 from odoo import api, exceptions, fields, models, _
 from odoo.tools.safe_eval import safe_eval, test_python_expr, time
 
+from ..utils_image import IMAGE_MAX_FRAME_SIZE, PHOTO_MODE, get_image_value, image_to_zpl, is_printable_image
+
 
 LABEL_VIEW_XMLID = 'zpl_label_designer.{model}_label_{label_id}'
 LABEL_ACTION_REPORT_XMLID = 'zpl_label_designer.{model}_label_action_{label_id}'
@@ -22,6 +24,11 @@ FORMULA_ALLOWED_MODEL_METHODS = {
         '_get_attribute',
     },
 }
+IMAGE_PREFIX = 'IMAGE:'
+# Image fields can't be used in the search domain (the product variant image is not stored),
+# so a record with an image is looked for among this many records
+PREVIEW_RECORDS_LIMIT = 50
+PREVIEW_IMAGES_LIMIT = 20
 # What formulas and template expressions can't reach: other models, raw SQL, the rights of
 # other users and writes. safe_eval allows all of it and only the environment limits it
 EXPRESSION_FORBIDDEN_NAMES = {'env', 'request'}
@@ -316,11 +323,11 @@ class Label(models.Model):
     #
     @api.model
     def _create_label(self, attrs):
-        qweb_xml, label_fields, prepared_attrs = self._prepare_data_for_label(attrs)
+        qweb_xml, label_fields, image_fields, prepared_attrs = self._prepare_data_for_label(attrs)
 
         label = self.create([prepared_attrs])
         label._publish_label(qweb_xml)
-        label._update_preview(label_fields)
+        label._update_preview(label_fields, image_fields)
 
         return label.id
 
@@ -334,11 +341,11 @@ class Label(models.Model):
             label_id = self._create_label(attrs)
             return label_id
 
-        qweb_xml, label_fields, prepared_attrs = self._prepare_data_for_label(attrs)
+        qweb_xml, label_fields, image_fields, prepared_attrs = self._prepare_data_for_label(attrs)
 
         label.write(prepared_attrs)
         label.view_id.arch = qweb_xml
-        label._update_preview(label_fields)
+        label._update_preview(label_fields, image_fields)
 
         return label.id
 
@@ -353,33 +360,76 @@ class Label(models.Model):
         # This will raise exception if label published
         label.unlink()
 
+    #
+    # Internal methods
+    #
     @api.model
-    def _get_preview_data(self, model_name, fields):
+    def _get_preview_data(self, model_name, fields, images=None):
         """
-        Returns example of data to populate label for preview
+        Return preview values for model_name (str), fields (dict) and optional images (list of dicts).
+
+        Keep private to block costly image conversion via direct RPC. The designer controller
+        validates the API key before calling this method.
         """
+        images = [] if images is None else images
+        self._validate_preview_images(images)
+        image_fields = [image['field'] for image in images]
+
         self._check_formula_support(fields)
 
         # Validate fields
         self._validate_label_fields(model_name, fields)
+        self._validate_image_fields(model_name, image_fields)
 
         # Try to find objects with not empty fields
-        random_record = self._get_random_record(model_name, fields)
+        random_record = self._get_random_record(model_name, fields, image_fields)
 
         # Example of fields: [{"order_line": ["product_id.name", "product_uom_qty"]}, "state"]
         # We need to leave only fields that are in fields list
         data = self._call_read_only(self._get_data_from_record, random_record, fields)
 
+        for image in images:
+            value = get_image_value(random_record, image['field'])
+            if value and not is_printable_image(value):
+                raise exceptions.UserError(
+                    _("Field '{}' of '{}' holds no printable image").format(
+                        image['field'], random_record.display_name)
+                )
+
+            data[f"{IMAGE_PREFIX}{image['key']}"] = image_to_zpl(
+                value, image['x'], image['y'], image['width'], image['height'],
+                image.get('mode', PHOTO_MODE), image.get('rotation', 0),
+            )
+
         return data
 
-    #
-    # Internal methods
-    #
-    def _update_preview(self, label_fields: Dict[str, Union[None, List[Any], Dict[str, Any]]]):
+    @api.model
+    def _validate_preview_images(self, images):
+        """Bound image count and frame sizes to prevent excessive CPU and memory use."""
+        if not isinstance(images, list):
+            raise exceptions.UserError(_('Invalid image settings. Re-add the image fields in the designer.'))
+        if len(images) > PREVIEW_IMAGES_LIMIT:
+            raise exceptions.UserError(
+                _('Too many image fields. Keep at most {} on this label.').format(PREVIEW_IMAGES_LIMIT))
+
+        for image in images:
+            if not isinstance(image, dict):
+                raise exceptions.UserError(_('Invalid image settings. Re-add the image field in the designer.'))
+
+            for side in ('width', 'height'):
+                size = image.get(side)
+                # Exact integer types reject JSON booleans, which isinstance(..., int) accepts.
+                if type(size) is not int or not 1 <= size <= IMAGE_MAX_FRAME_SIZE:
+                    raise exceptions.UserError(_(
+                        'Invalid image size. Set each side to a whole number from 1 to {} dots.'
+                    ).format(IMAGE_MAX_FRAME_SIZE))
+
+    def _update_preview(self, label_fields: Dict[str, Union[None, List[Any], Dict[str, Any]]], image_fields: List[str]):
         """
         Generate label preview from Qweb template based on random record
         """
-        random_record_id = self._get_random_record(self.model_id.model, label_fields)
+        model_name = self.model_id.model
+        random_record_id = self._get_random_record(model_name, label_fields, image_fields)
 
         try:
             preview = self._call_read_only(self._render_qweb_text, [random_record_id.id]).decode('utf-8')
@@ -425,21 +475,50 @@ class Label(models.Model):
         self.action_report_id = label_action_report
         self.is_published = True
 
-    def _get_random_record(self, model_name: str, fields: Dict[str, Union[None, List[Any], Dict[str, Any]]]):  # NOQA
+    def _get_random_record(self, model_name: str, fields: Dict[str, Union[None, List[Any], Dict[str, Any]]], image_fields: List[str] = None):  # NOQA
         """
         This method returns random record from model
-        (tries to find record with fields that are not empty).
+        (tries to find record with fields that are not empty and with at least one image
+        of image_fields).
         Returns an empty recordset if the model has no records.
         """
+        image_fields = image_fields or []
+
         Model = self.env[model_name]
-        domain = self._get_preview_domain(Model, fields)
-        random_record = Model.search(domain, limit=1)
+        # "product_id.image_1920" needs a record with product_id.
+        relations = {path.split('.')[0]: None for path in image_fields if '.' in path}
+        domain = self._get_preview_domain(Model, {**relations, **fields})
+        limit = PREVIEW_RECORDS_LIMIT if image_fields else 1
+        random_records = Model.search(domain, limit=limit)
 
-        if not random_record:
+        if not random_records:
             # If no object found, try to find any object
-            random_record = Model.search([], limit=1)
+            random_records = Model.search([], limit=limit)
 
-        return random_record
+        if image_fields:
+            return self._find_record_with_image(random_records, image_fields)
+
+        return random_records
+
+    def _find_record_with_image(self, records, image_fields):
+        """
+        Find a preview record using records (recordset) and image_fields (list of str).
+
+        Return the first record with a printable image, then with any value, or records[:1].
+        """
+        with_value = None
+        for record in records:
+            # Without with_prefetch the first read computes the field for all records at once.
+            probe = record.with_prefetch(record.ids)
+            values = [get_image_value(probe, field) for field in image_fields]
+
+            if any(map(is_printable_image, values)):
+                return record
+
+            if with_value is None and any(values):
+                with_value = record
+
+        return with_value or records[:1]
 
     def _create_label_view(self, view_content: str):
         """ This method creates view for current label
@@ -522,12 +601,14 @@ class Label(models.Model):
         prepared_attrs['model_id'] = self.env['ir.model'].search([('model', '=', model_name)]).id
 
         label_fields = attrs.pop('label_fields', None)
+        image_fields = attrs.pop('image_fields', None) or []
 
         self._check_formula_support(label_fields)
         self._validate_label_fields(model_name, label_fields)
+        self._validate_image_fields(model_name, image_fields)
         self._check_template_expressions(qweb_xml)
 
-        return qweb_xml, label_fields, prepared_attrs
+        return qweb_xml, label_fields, image_fields, prepared_attrs
 
     def _render_qweb_text(self, docids: list):
         """
@@ -542,6 +623,7 @@ class Label(models.Model):
             'doc_model': self.model_id.model,
             'docs': docs,
             'zld_label': self,
+            'zld_image': self.env['ir.actions.report']._get_zld_image_function(),
         }
         return self.env['ir.actions.report'] \
             .with_context(minimal_qcontext=True) \
@@ -663,8 +745,12 @@ class Label(models.Model):
                     )
 
             if subfields is None:
-                # Simple field, checked above
-                pass
+                # Printed as text it would be base64. Image fields come in image_fields.
+                if Model._fields[field].type == 'binary':
+                    raise exceptions.UserError(
+                        _("Field '{}' in model '{}' ({}) holds a file and can't be used in a text").format(
+                            field, model_label, model_name)
+                    )
             elif isinstance(subfields, dict):
                 # Dict means that the field is many2one field
                 if Model._fields[field].type != 'many2one':
@@ -683,6 +769,38 @@ class Label(models.Model):
                 self._validate_label_fields(Model._fields[field].comodel_name, subfields[0])
             else:
                 raise ValueError('Something is wrong with used fields')
+
+    @api.model
+    def _validate_image_fields(self, model_name: str, image_fields: List[str]):
+        """
+        Validate image fields like "product_id.image_1920": the fields must exist,
+        the fields on the way must be many2one fields and the last one must be a binary field
+        """
+        for image_field in image_fields:
+            Model = self.env[model_name]
+            path = image_field.split('.')
+
+            for index, name in enumerate(path):
+                field = Model._fields.get(name)
+                if not field:
+                    raise exceptions.UserError(
+                        _("Field '{}' does not exist in model '{}' ({})").format(
+                            name, Model._description, Model._name)
+                    )
+
+                if index == len(path) - 1:
+                    if field.type != 'binary':
+                        raise exceptions.UserError(
+                            _("Field '{}' is not a binary field in model '{}' ({})").format(
+                                name, Model._description, Model._name)
+                        )
+                elif field.type != 'many2one':
+                    raise exceptions.UserError(
+                        _("Field '{}' is not many2one field in model '{}' ({})").format(
+                            name, Model._description, Model._name)
+                    )
+                else:
+                    Model = self.env[field.comodel_name]
 
     @api.model
     def _check_template_expressions(self, qweb_xml):

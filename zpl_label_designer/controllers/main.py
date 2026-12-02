@@ -12,10 +12,16 @@ ALLOWED_FIELDS = [
     fields.Integer, fields.Float,
     fields.Boolean, fields.Many2one,
     fields.Selection, fields.Datetime,
+    # Printed as images
+    fields.Binary,
     # Experimental
     fields.One2many, fields.Many2many,
 ]
 FIELDS_TO_IGNORE = ['create_uid', 'write_uid']
+# Features the Designer can use, reported in /ping. The Designer checks them instead of the module
+# version, because a feature comes in different versions for each Odoo version.
+# image_fields: Binary fields are printed as images (zld_image, images in /preview)
+FEATURES = ['image_fields']
 
 RESPONSE_HEADERS = {
     'Content-Type': 'application/json',
@@ -35,7 +41,11 @@ class ZLDController(Controller):
         odoo_version = release.major_version
 
         return request.make_response(
-            json.dumps({'data': {'odoo_version': odoo_version, 'zld_version': module_version}}),
+            json.dumps({'data': {
+                'odoo_version': odoo_version,
+                'zld_version': module_version,
+                'features': FEATURES,
+            }}),
             headers=RESPONSE_HEADERS)
 
     @route('/zld/<string:db>/models', type='http', auth='none', methods=['GET'])
@@ -92,14 +102,15 @@ class ZLDController(Controller):
     @required('model', 'fields')
     def get_preview(self, db, *args, **kwargs):
         """
-        Returns preview with demo data.
+        Returns preview with demo data. Optional images are returned as ZPL.
         """
         data = request.get_json_data()
         model = data['model']
         fields = data['fields']
+        images = data.get('images')
 
         try:
-            data_for_preview = request.env['zld.label']._get_preview_data(model, fields)
+            data_for_preview = request.env['zld.label']._get_preview_data(model, fields, images)
         except Exception as e:
             return request.make_json_response(
                 {'error': str(e)},

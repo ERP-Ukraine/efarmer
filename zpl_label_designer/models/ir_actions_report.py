@@ -1,9 +1,14 @@
+import logging
 from datetime import datetime, timezone
 
 from odoo import api, fields, models
 from odoo.modules.registry import Registry
 
+from ..utils_image import get_image_value, image_to_zpl
 from ..utils_pdf import generate_pdf_from_zpl
+
+
+_logger = logging.getLogger(__name__)
 
 
 class IrActionsReport(models.Model):
@@ -31,6 +36,8 @@ class IrActionsReport(models.Model):
         # dynamic barcode positions during report rendering.
         # _get_report() gives the report as the superuser, a template must not get those rights with it
         values['zld_label'] = report.zld_label_id.sudo(False)
+        values['zld_image'] = self._get_zld_image_function()
+
         return values
 
     @api.model
@@ -57,6 +64,31 @@ class IrActionsReport(models.Model):
             docids += [int(p) for i in range(barcodes[0][1])]
 
         return docids
+
+    def _get_zld_image_function(self):
+        """
+        Return zld_image() for one render: ZPL of the image fitted into the frame.
+
+        The product label wizard repeats a product once per copy, so the ZPL of each image is kept
+        until the end of the render.
+        """
+        images_zpl = {}
+
+        def zld_image(record, image_field, x, y, width, height, mode, rotation):
+            value = get_image_value(record, image_field)
+            if not value:
+                return ''
+
+            # The value is the same object as in the ORM cache, so the key holds no copy of the image
+            key = (value, x, y, width, height, mode, rotation)
+            if key not in images_zpl:
+                images_zpl[key] = image_to_zpl(value, x, y, width, height, mode, rotation)
+                if not images_zpl[key]:
+                    _logger.warning('Image of field %s of %s is not printed', image_field, record)
+
+            return images_zpl[key]
+
+        return zld_image
 
     def _generate_pdf_from_zpl_label(self, res_ids=None, data=None):
         """
