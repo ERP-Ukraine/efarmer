@@ -4,9 +4,11 @@ import inspect
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch as mock_patch
 
+import requests
 from werkzeug.datastructures import ImmutableMultiDict
 from werkzeug.exceptions import BadRequest
 
+from odoo import fields
 from odoo.tests import tagged
 from odoo.tools import mute_logger
 
@@ -51,9 +53,9 @@ class TestShopifyOAuthCallback(IntegrationShopifyBase):
 
         return params
 
-    def _call(self, params, integration=None, uid=None):
+    def _call(self, params, integration=None, uid=None, token_data=None):
         token_response = MagicMock()
-        token_response.json.return_value = {'access_token': 'shpat_test_token'}
+        token_response.json.return_value = token_data or {'access_token': 'shpat_test_token'}
 
         fake_request = SimpleNamespace(
             env=self.env,
@@ -63,7 +65,7 @@ class TestShopifyOAuthCallback(IntegrationShopifyBase):
         )
 
         with mock_patch.object(shopify_oauth, 'request', fake_request), \
-                mock_patch.object(shopify_oauth.requests, 'post', return_value=token_response) as post:
+                mock_patch.object(requests, 'post', return_value=token_response) as post:
             result = self.callback(
                 shopify_oauth.ShopifyOAuth(),
                 integration_id=(integration or self.integration).id,
@@ -82,8 +84,13 @@ class TestShopifyOAuthCallback(IntegrationShopifyBase):
         self.assertFalse(wizard.key)
         self.assertFalse(wizard.access_granted)
 
-    def test_valid_callback_requests_token(self):
-        result, post = self._call(self._signed_params())
+    def test_valid_callback_requests_expiring_token_and_saves_the_pair(self):
+        result, post = self._call(self._signed_params(), token_data={
+            'access_token': 'shpua_access',
+            'refresh_token': 'shprt_refresh',
+            'expires_in': 3600,
+            'refresh_token_expires_in': 7776000,
+        })
 
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], f'https://{self.SHOP}/admin/oauth/access_token')
@@ -91,9 +98,57 @@ class TestShopifyOAuthCallback(IntegrationShopifyBase):
             'client_id': 'test-client-id',
             'client_secret': self.SECRET,
             'code': 'authorization-code',
+            'expiring': 1,
         })
         self.assertEqual(result, ('redirect', f'/odoo/eci-shopify-authentication/{self.wizard.id}'))
-        self.assertEqual(self.wizard.key, 'shpat_test_token')
+        self.assertEqual(self.wizard.key, 'shpua_access')
+        self.assertTrue(self.wizard.access_granted)
+
+        integration = self.integration
+        self.assertEqual(integration.get_settings_value('key'), 'shpua_access')
+        self.assertEqual(integration.get_settings_value('refresh_token'), 'shprt_refresh')
+
+        expires_at = fields.Datetime.from_string(integration.get_settings_value('token_expires_at'))
+        self.assertAlmostEqual((expires_at - fields.Datetime.now()).total_seconds(), 3600, delta=60)
+
+    def test_new_token_pair_is_shared_with_integrations_of_the_same_app_only(self):
+        # Authorizing the app again retires the refresh tokens issued before, for every integration that holds one
+        sibling = self.integration.copy({'name': 'Shopify, second company'})
+        sibling.set_settings_value('url', 'test-store')
+        sibling.set_settings_value('client_id', 'test-client-id')
+        sibling.set_settings_value('refresh_token', 'shprt_old')
+        # Disconnected earlier by a dead refresh token
+        sibling.set_settings_value('access_granted', 'False')
+
+        other_app = self.integration.copy({'name': 'Shopify, another app'})
+        other_app.set_settings_value('url', 'test-store')
+        other_app.set_settings_value('client_id', 'another-client-id')
+        other_app.set_settings_value('key', 'shpua_other_access')
+        other_app.set_settings_value('refresh_token', 'shprt_other')
+
+        self._call(self._signed_params(), token_data={
+            'access_token': 'shpua_access', 'refresh_token': 'shprt_refresh', 'expires_in': 3600,
+        })
+
+        self.assertEqual(sibling.get_settings_value('key'), 'shpua_access')
+        self.assertEqual(sibling.get_settings_value('refresh_token'), 'shprt_refresh')
+        self.assertTrue(sibling.api_access_granted)
+        self.assertEqual(other_app.get_settings_value('key'), 'shpua_other_access')
+
+    def test_neutralized_database_does_not_authorize_the_app_of_the_original_database(self):
+        # The code would give the copy a token and retire the refresh token of the working store
+        self.env['ir.config_parameter'].sudo().set_param('database.is_neutralized', 'True')
+        self.integration.set_settings_value('client_id', 'test-client-id')
+        self.integration.set_settings_value('refresh_token', '')
+
+        self._assert_rejected(self._signed_params())
+
+        # A refresh token survives neutralization only if the copy is connected to an app of its own
+        self.integration.set_settings_value('refresh_token', 'shprt_of_the_copy')
+
+        result, post = self._call(self._signed_params())
+
+        post.assert_called_once()
         self.assertTrue(self.wizard.access_granted)
 
     def test_foreign_shop_is_rejected(self):

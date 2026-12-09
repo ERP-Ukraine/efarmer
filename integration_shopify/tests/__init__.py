@@ -28,6 +28,7 @@ from . import test_shopify_shipping_discount
 from . import test_shopify_pickup_fulfillment
 from . import test_shopify_auth_wizard
 from . import test_shopify_oauth_callback
+from . import test_shopify_token_refresh
 from . import test_shopify_webhook_shop_domain
 from . import test_shopify_original_url_fill
 from . import test_shopify_variant_images

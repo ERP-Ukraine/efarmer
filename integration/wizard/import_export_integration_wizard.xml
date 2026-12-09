@@ -39,6 +39,7 @@
                 <div invisible="state != 'export'">
                     <h3 class="mb-4">Please copy the following data and enter it into the other Odoo instance</h3>
                     <field name="output" widget="CopyClipboardChar" readonly="1"/>
+                    <field name="message" readonly="1" invisible="not message"/>
                 </div>
 
                 <div invisible="state != 'finish'">

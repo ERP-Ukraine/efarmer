@@ -10,13 +10,16 @@ from odoo.addons.integration.tools import expose_for_testing
 from ..shopify_api import ShopifyAPIClient, SHOPIFY, RETURNS_REQUIRED_SCOPES
 from ..shopify.connection import _SHOPIFY_BATCH_LIMIT
 from ..tools import MISSING_SCOPES_ARTICLE_URL
+from .shopify_oauth_mixin import _TOKEN_MARGIN_ON_USE
 
 
 _logger = logging.getLogger(__name__)
 
 
 class SaleIntegration(models.Model):
-    _inherit = 'sale.integration'
+    # Several parents: without an explicit _name Odoo 18 and earlier create a new model, later versions warn
+    _name = 'sale.integration'
+    _inherit = ['sale.integration', 'shopify.oauth.mixin']
 
     type_api = fields.Selection(
         selection_add=[(SHOPIFY, 'Shopify')],
@@ -684,12 +687,20 @@ class SaleIntegration(models.Model):
 
         return super(SaleIntegration, self)._retrieve_webhook_routes()
 
-    def _prepare_shopify_oauth_redirect_url(self):
-        return self._build_integration_route(
-            'shopify',
-            self.id,
-            'oauth',
-        )
+    def _build_adapter(self):
+        # Not when disconnected, like the cron: the refresh token is dead, and each try would ask Shopify again
+        if (
+            self.is_integration_shopify
+            and self.api_access_granted
+            and self._shopify_token_expires_before(_TOKEN_MARGIN_ON_USE)
+        ):
+            try:
+                self._shopify_refresh_access_token(_TOKEN_MARGIN_ON_USE)
+            except Exception as ex:
+                # The request that follows fails on its own if the token is really gone; the cron tries again
+                _logger.warning('Shopify "%s": access token refresh failed --> %s', self.name, ex)
+
+        return super()._build_adapter()
 
     def force_set_inactive(self):
         if self.is_integration_shopify:

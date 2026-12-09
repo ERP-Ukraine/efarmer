@@ -53,6 +53,12 @@ class GraphQLClient:
         instance = cls._instance.get(args)
 
         if not isinstance(instance, cls):
+            # The key holds the token: drop the clients of the tokens a refresh has replaced, or each one stays cached.
+            # Another thread may drop the same key first, hence pop()
+            stale = [x for x in list(cls._instance) if len(x) == len(args) and x[0] == args[0] and x[2:] == args[2:]]
+            for key in stale:
+                cls._instance.pop(key, None)
+
             instance = object.__new__(cls)
             cls._instance[args] = instance
 

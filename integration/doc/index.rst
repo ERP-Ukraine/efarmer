@@ -10,6 +10,9 @@ Having trouble or want to explore detailed documentation? Visit our support port
 Release Notes
 -------------
 
+* 2.4.1 (2026-12-09)
+    - [FIX] Other improvements and fixes implemented to boost overall performance, stability, and reliability.
+
 * 2.4.0 (2026-11-03)
     - [NEW] Added a "Total Mismatch with Store" filter to Quotations and Sales Orders, listing the orders whose total differs from the total in the store.
     - [IMP] Improved webhook handling: when Odoo cannot process a webhook, it now returns an error to the store instead of reporting success. Shopify and WooCommerce switch a webhook off after repeated failures: if that happens, fix the cause and click "Create Webhooks".

@@ -3,7 +3,8 @@
 import re
 import urllib
 
-from odoo import api, models, fields
+from odoo import api, models, fields, _
+from odoo.exceptions import UserError
 
 from ..shopify_api import REQUIRED_SCOPES
 from ..shopify.shopify_graphql import ShopifyGraphQL
@@ -156,6 +157,12 @@ class IntegrationAuthShopify(models.TransientModel):
         self.ensure_one()
         self.env.registry.clear_cache()
 
+        if self.integration_id._shopify_is_app_of_original_database(self.client_id):
+            raise UserError(_(
+                'This database is a test copy. If you authorize the same Shopify app here, the original database '
+                'loses access to the store. Create a separate Shopify app for this copy.'
+            ))
+
         self.authentication_redirected = True
 
         return {
@@ -179,6 +186,11 @@ class IntegrationAuthShopify(models.TransientModel):
 
         integration.set_settings_value('use_oauth', str(self.use_oauth))
         integration.set_settings_value('access_granted', str(self.access_granted))
+
+        if not self.use_oauth:
+            # A token typed in by hand has no refresh token; one left from an earlier OAuth connection would be stale
+            integration.set_settings_value('refresh_token', '')
+            integration.set_settings_value('token_expires_at', '')
 
         for key, value in kw.items():
             integration.set_settings_value(key, value)

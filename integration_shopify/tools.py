@@ -2,6 +2,7 @@
 
 import hmac
 import re
+from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Union
 from urllib.parse import urlparse
@@ -155,6 +156,10 @@ def prepare_shopify_url(url):  # Based on python-shopify lib
         return None
 
     return f'{shop}.myshopify.com'
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def is_valid_shop_domain(shop) -> bool:

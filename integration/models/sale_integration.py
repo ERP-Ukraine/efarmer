@@ -2338,6 +2338,21 @@ class SaleIntegration(models.Model):
 
         return field
 
+    def _read_stored_settings(self, *keys) -> dict:
+        """Read settings in a new transaction, to see what other workers have saved since this transaction began.
+
+        For example, another job may have just renewed the access token. What this transaction has written but not
+        committed yet is not seen.
+
+        :param keys: setting keys
+        :return: `{key: value}`, an empty string for a missing key
+        """
+        self.ensure_one()
+
+        with self.env.registry.cursor() as cr:
+            integration = self.with_env(self.env(cr=cr, su=True))
+            return {key: integration.get_settings_value(key, '') for key in keys}
+
     def _ensure_not_null_setting(self, key_list: list):
         result = list()
 

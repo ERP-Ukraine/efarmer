@@ -89,6 +89,8 @@ class ShopifyAPIClient(AbsApiClient):
         ('key', 'Admin API access token', '', False, True),
         ('client_id', 'Client ID', '', False, True),
         ('secret_key', 'API Secret Key', '', False, True),
+        ('refresh_token', 'Refresh token', '', False, True),
+        ('token_expires_at', 'Access token expires at (UTC)', ''),
         ('use_oauth', 'Use OAuth', 'True', True),
         ('language_id', 'Shop Language Code', ''),
         ('import_products_filter', 'Import Products Filter', '{"status": "active"}', True),

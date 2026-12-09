@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="0">
+
+        <record id="ir_cron_shopify_refresh_access_tokens" model="ir.cron">
+            <field name="name">[Shopify] Refresh Access Tokens</field>
+            <field name="interval_number">15</field>
+            <field name="interval_type">minutes</field>
+            <field name="model_id" ref="integration.model_sale_integration"/>
+            <field name="code">model._shopify_refresh_access_tokens_cron()</field>
+            <field name="state">code</field>
+        </record>
+
+    </data>
+</odoo>

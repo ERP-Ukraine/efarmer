@@ -81,6 +81,9 @@
                         <div class="text-muted mt-1 small" invisible="not use_oauth">
                             Copy the Client ID and Secret from the Settings page of the app you created
                             in the Shopify Dev Dashboard in Step 1.
+                            Use a separate Shopify app for each Odoo database, for example one for production and
+                            one for testing. If two databases use the same app, the database that was authorized
+                            first loses access to the store.
                         </div>
                     </group>
 

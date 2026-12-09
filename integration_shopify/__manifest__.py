@@ -16,7 +16,7 @@ E-commerce Integration, Multi-Channel Selling, Seamless E-commerce Integration,
 Multi-Store Management, Odoo E-commerce Solution, Multi-Channel Sales Management,
 Connect Shopify to Odoo, Shopify Odoo Bridge, Odoo Shopify Bridge''',
     'category': 'Sales',
-    'version': '19.0.2.4.0',
+    'version': '19.0.2.4.1',
     'images': [
         'static/description/images/banner.gif',
     ],
@@ -35,6 +35,7 @@ Connect Shopify to Odoo, Shopify Odoo Bridge, Odoo Shopify Bridge''',
         'security/ir.model.access.csv',
         # Data
         'data/integration_import_entity_data.xml',
+        'data/ir_cron_data.xml',
         'data/ir_config_parameter_data.xml',
         'data/product_ecommerce_fields.xml',
         # Wizard

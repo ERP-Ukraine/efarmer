@@ -4,6 +4,7 @@ from . import fields
 from . import external
 from . import mappings
 
+from . import shopify_oauth_mixin
 from . import sale_integration
 from . import sale_integration_file
 from . import integration_sale_order_factory

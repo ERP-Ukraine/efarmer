@@ -87,7 +87,7 @@ class ImportExportIntegrationWizard(models.TransientModel):
         data = {field: getattr(self.integration_id, field) for field in FIELDS_TO_EXPORT}
 
         # Serialize fields
-        data['fields'] = self.integration_id.field_ids.to_dictionary()
+        data['fields'] = self._get_exported_settings().to_dictionary()
 
         self.output = json.dumps(data, indent=4, default=str)
 
@@ -98,6 +98,10 @@ class ImportExportIntegrationWizard(models.TransientModel):
             'view_mode': 'form',
             'target': 'new',
         }
+
+    def _get_exported_settings(self):
+        """Settings of the integration that go into the export."""
+        return self.integration_id.field_ids
 
     def import_data(self):
         """

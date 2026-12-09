@@ -16,6 +16,13 @@ Change Log
 
 |
 
+* 2.4.1 (2026-12-09)
+    - [IMP] Improved the connection export for Shopify: the exported data no longer includes the token that renews access, so a copy made from it cannot make the original database lose access to the store.
+    - [IMP] Improved the authorization of a neutralized database copy, for example an Odoo.sh staging database: the Shopify connection is shown as not connected, and authorizing the Shopify app of the original database is refused. Connect a separate Shopify app to the copy.
+    - [FIX] Fixed new Shopify apps (created on or after December 1, 2026) failing to connect with "Non-expiring access tokens are no longer accepted for the Admin API". Access tokens now expire and are renewed automatically by the scheduled action "[Shopify] Refresh Access Tokens".
+    - [FIX] Other improvements and fixes implemented to boost overall performance, stability, and reliability.
+    - [NOTE] Use a separate Shopify app for each Odoo database, for example one for production and one for testing: if the same app is authorized in two databases, the database authorized first loses access to the store. Connections of apps created before December 1, 2026 keep working as before.
+
 * 2.4.0 (2026-11-03)
     - [NEW] Added a "Product Handle" field definition in Product Fields to import the Shopify product handle into an Odoo field of your choice. It is import only and not mapped by default.
     - [NEW] Added a "Total Mismatch with Store" filter to Quotations and Sales Orders, listing the orders whose total differs from the total in the store.

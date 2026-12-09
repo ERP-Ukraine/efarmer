@@ -5,12 +5,12 @@ import hmac
 import logging
 import traceback
 
-import requests
 from werkzeug.exceptions import BadRequest
 
 from odoo.http import Controller, route, request
 from odoo.addons.integration.controllers.utils import build_environment
 
+from ..shopify.oauth import exchange_authorization_code
 from ..shopify_api import SHOPIFY
 from ..tools import compute_oauth_hmac, is_valid_shop_domain, prepare_shopify_url
 
@@ -64,17 +64,13 @@ class ShopifyOAuth(Controller):
         if not code:
             return BadRequest('Authorization code is missing')
 
-        # 4. Prepare Payload Access Token
-        payload = {
-            'client_id': wizard.client_id,
-            'client_secret': wizard.secret_key,
-            'code': code,
-        }
+        # 4. A neutralized copy must not authorize the app of the working store: that retires its refresh token
+        if integration._shopify_is_app_of_original_database(wizard.client_id):
+            return BadRequest('Authorization of this Shopify app is not available in a neutralized database')
 
         # 5. Request Access Token
         try:
-            response = requests.post(f'https://{shop}/admin/oauth/access_token', json=payload, timeout=15)
-            response.raise_for_status()
+            tokens = exchange_authorization_code(shop, wizard.client_id, wizard.secret_key, code)
         except Exception as e:
             # Store error information in standard error fields
             wizard.write({
@@ -82,16 +78,17 @@ class ShopifyOAuth(Controller):
                 'error_traceback': traceback.format_exc(),
                 'access_granted': False,
             })
+            wizard.save_credentials()
         else:
             # 6. Update Configuration Wizard on success
             wizard.write({
-                'key': response.json()['access_token'],
+                'key': tokens.pop('key'),
                 'access_granted': True,
                 'error_message': False,
                 'error_traceback': False,
             })
-
-        wizard.save_credentials()
+            wizard.save_credentials(**tokens)
+            integration._shopify_sync_token_group()
 
         # Redirect back to authentication form (for both success and error cases)
         return request.redirect(f'/odoo/eci-shopify-authentication/{wizard.id}')
