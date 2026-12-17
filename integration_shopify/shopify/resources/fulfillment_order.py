@@ -49,7 +49,13 @@ class FulfillmentOrder(ShopifyResourceUpdate):
     @property
     def is_pickup(self):
         self.ensure_one()
-        return self.delivery_method.is_pickup
+        delivery_method = self.delivery_method
+
+        # A fulfillment order of a non-shippable item (e.g. a deposit) has no delivery method.
+        if not delivery_method:
+            return False
+
+        return delivery_method.is_pickup
 
     @property
     def location(self):

@@ -5,11 +5,13 @@ import urllib
 
 from odoo import api, models, fields, _
 from odoo.exceptions import UserError
+from odoo.addons.integration.exceptions import ErrorStore as es
 
+from ..models.shopify_oauth_mixin import _TOKEN_MARGIN_ON_USE
 from ..shopify_api import REQUIRED_SCOPES
 from ..shopify.shopify_graphql import ShopifyGraphQL
 from ..shopify.connection import ClientOptions
-from ..tools import prepare_shopify_url
+from ..tools import prepare_shopify_url, parse_shopify_shop_id
 
 
 class ShopifyAccessScopeLine(models.TransientModel):
@@ -99,6 +101,14 @@ class IntegrationAuthShopify(models.TransientModel):
 
             rec.is_valid_access_scopes = value
 
+    @api.onchange('url')
+    def _onchange_url(self):
+        # Show the parsed ID right away. Unrecognised input is left as typed so the user can fix it;
+        # connecting raises the explanation.
+        shop_id = parse_shopify_shop_id(self.url)
+        if shop_id and shop_id != self.url:
+            self.url = shop_id
+
     @api.depends('url', 'use_oauth', 'client_id')
     def _compute_application_data(self):
         for rec in self:
@@ -155,6 +165,7 @@ class IntegrationAuthShopify(models.TransientModel):
 
     def connect_to_shopify_oauth(self):
         self.ensure_one()
+        self._normalize_shop_id()
         self.env.registry.clear_cache()
 
         if self.integration_id._shopify_is_app_of_original_database(self.client_id):
@@ -171,6 +182,12 @@ class IntegrationAuthShopify(models.TransientModel):
             'target': 'new',
         }
 
+    def connect_to_ecommerce_store(self):
+        self.ensure_one()
+        self._normalize_shop_id()
+
+        return super().connect_to_ecommerce_store()
+
     # Save Credentials
 
     def save_credentials(self, **kw):
@@ -179,7 +196,6 @@ class IntegrationAuthShopify(models.TransientModel):
         integration = self.integration_id
 
         integration.set_settings_value('url', self.url)
-        integration.set_settings_value('key', self.key)
 
         integration.set_settings_value('client_id', self.client_id)
         integration.set_settings_value('secret_key', self.secret_key)
@@ -187,7 +203,9 @@ class IntegrationAuthShopify(models.TransientModel):
         integration.set_settings_value('use_oauth', str(self.use_oauth))
         integration.set_settings_value('access_granted', str(self.access_granted))
 
+        # An OAuth token comes in `kw` from the authorization: the copy in the wizard may be older than the stored one
         if not self.use_oauth:
+            integration.set_settings_value('key', self.key)
             # A token typed in by hand has no refresh token; one left from an earlier OAuth connection would be stale
             integration.set_settings_value('refresh_token', '')
             integration.set_settings_value('token_expires_at', '')
@@ -198,6 +216,31 @@ class IntegrationAuthShopify(models.TransientModel):
         return self.close_form()
 
     # Private Methods
+
+    def _normalize_shop_id(self):
+        """
+        Replace the Shop ID input with the parsed store ID.
+
+        Runs only when the user connects, so stored settings of existing integrations stay as they are
+        until they are reconnected. Raises E614 before any redirect to Shopify when no store ID is found.
+        """
+        self.ensure_one()
+        shop_id = parse_shopify_shop_id(self.url)
+
+        if not shop_id:
+            es.raise_error(
+                err_code='E614',
+                err_msg=_(
+                    'Could not find a Shopify store ID in "%(value)s".\n\n'
+                    'Enter the part after /store/ in your Shopify admin URL. For example, for '
+                    'https://admin.shopify.com/store/awesome-shop, enter awesome-shop. '
+                    'Custom domains such as www.awesome-shop.com do not work.',
+                    value=(self.url or '').strip(),
+                ),
+                support_contact=False,
+            )
+
+        self.url = shop_id
 
     def _build_scope_lines(self):
         self.ensure_one()
@@ -237,9 +280,17 @@ class IntegrationAuthShopify(models.TransientModel):
     def _build_and_test_client_from_wizard(self):
         self.ensure_one()
 
+        key = self.key
+        if self.use_oauth:
+            # The wizard keeps the token it was opened with: test the stored one, renewed as before a sync
+            integration = self.integration_id
+            if integration._shopify_token_expires_before(_TOKEN_MARGIN_ON_USE):
+                integration._shopify_refresh_access_token(_TOKEN_MARGIN_ON_USE)
+            key = integration.get_settings_value('key')
+
         gql = ShopifyGraphQL(
             self.url,
-            self.key,
+            key,
             self.integration_id._get_graphql_version(),
             True,
             ClientOptions(),  # Connection test only reads the shop; it never fetches orders

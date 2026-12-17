@@ -185,6 +185,12 @@ class IntegrationProductExternalMixin(models.AbstractModel):
                 external = externals.create(datacls._to_external_dict())
                 mapping = external._create_image_mapping(**values)
             else:
+                # The platform can reissue the URL for an unchanged image id; its reported name can change too.
+                if external.src != datacls.src:
+                    external.write({
+                        'name': datacls.name,
+                        'src': datacls.src,
+                    })
                 mapping = external._create_or_update_image_mapping_in(**values)
 
             mapping.mark_none()

@@ -5,7 +5,9 @@ from __future__ import absolute_import
 from odoo.api import Environment
 
 from abc import ABC, abstractmethod
+from typing import Union
 
+from ..exceptions import ErrorStore as es
 from ..tools import IS_FALSE, is_translated_value, parse_translated_value, CURRENT_ENV
 
 
@@ -96,6 +98,15 @@ class AbsApiClient(ABC):
 
     def cancel_order(self, *args, **kwargs):
         raise NotImplementedError('Adapter: cancel_order')
+
+    def get_variant_publications(self, product_id: Union[int, str]) -> dict:
+        """
+        Read the sales channels every variant of the product is published on.
+
+        :param product_id: external product id
+        :return: {variant external id: set of sales channel external ids}
+        """
+        es.raise_error(err_code='E111')
 
     @staticmethod
     def _build_product_external_code(template_id, variant_id=False):
@@ -394,6 +405,14 @@ class AbsApiClient(ABC):
         "this adapter doesn't manage webhooks remotely", not as a failure.
         """
         raise NotImplementedError('This API client does not support removing existing webhooks.')
+
+    def get_webhook_statuses(self, external_ids):
+        """Read the status of the given webhooks in the e-commerce system.
+
+        :param external_ids: list of webhook IDs as stored on the integration
+        :return: dict {external_id: status} with 'active' for a working webhook; a removed webhook is absent
+        """
+        raise NotImplementedError('Adapter: get_webhook_statuses')
 
     @abstractmethod
     def _convert_to_html(self, id_list):

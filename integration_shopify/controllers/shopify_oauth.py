@@ -82,7 +82,7 @@ class ShopifyOAuth(Controller):
         else:
             # 6. Update Configuration Wizard on success
             wizard.write({
-                'key': tokens.pop('key'),
+                'key': tokens['key'],
                 'access_granted': True,
                 'error_message': False,
                 'error_traceback': False,

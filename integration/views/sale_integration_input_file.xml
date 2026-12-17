@@ -79,8 +79,8 @@
                                     <field name="order_id" readonly="1" class="oe_inline w-auto" style="max-width: 150px;"/>
                                     <button type="object" name="action_open_order" string="Open Sales Order" class="btn-outline-primary" invisible="not order_id"/>
                                 </div>
-                                <label for="update_required" string="Re-fetch on Next Process" class="text-muted" help="Turn on to pull a fresh copy of the order from the store on the next Process run."/>
-                                <div class="o_row" colspan="1">
+                                <label for="update_required" string="Re-fetch on Next Process" class="text-muted" invisible="order_id" help="Turn on to pull a fresh copy of the order from the store on the next Process run."/>
+                                <div class="o_row" colspan="1" invisible="order_id">
                                     <field name="update_required" class="oe_inline"/>
                                 </div>
                             </group>

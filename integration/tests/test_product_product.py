@@ -212,7 +212,7 @@ class TestProductBomCalculation(TestProductBomCalculationCommon):
 
     # ---- TESTS ----
 
-    def test_no_bom_returns_available_quantity(self):
+    def test_no_bom_returns_zero(self):
         no_bom_product = self.env['product.product'].create({
             'name': 'No BOM Product',
             'default_code': 'NO_BOM_PROD',
@@ -223,8 +223,8 @@ class TestProductBomCalculation(TestProductBomCalculationCommon):
 
         self.assertEqual(
             self._compute_producible_qty(no_bom_product),
-            15.0,
-            "Should return available quantity when no BOM exists",
+            0.0,
+            "Without a BOM nothing can be produced; the export adds the product's own stock itself",
         )
 
     def test_simple_bom_calculates_correctly(self):
@@ -301,18 +301,51 @@ class TestProductBomCalculation(TestProductBomCalculationCommon):
             'bom_line_ids': [
                 (0, 0, {
                     'product_id': kg_component.id,
-                    'product_qty': 500.0,
+                    'product_qty': 100.0,
                     'product_uom_id': self.env.ref('uom.product_uom_gram').id,
                 })
             ]
         })
 
-        self._set_onhand(kg_component, self.stock_location, 2.0)  # 2 kg = 2000 g
+        self._set_onhand(kg_component, self.stock_location, 1.0)  # 1 kg / 0.1 kg; 1.0 // 0.1 would give 9
 
         self.assertEqual(
             self._compute_producible_qty(gram_product),
-            4.0,
+            10.0,
             "Should correctly handle UOM conversion in BOM calculations",
+        )
+
+    def test_same_component_on_several_lines_is_summed(self):
+        product = self.env['product.product'].create({
+            'name': 'Shelf',
+            'type': 'consu',
+            'is_storable': True,
+        })
+        screw = self.env['product.product'].create({
+            'name': 'Screw',
+            'type': 'consu',
+            'is_storable': True,
+        })
+        self.env['mrp.bom'].create({
+            'product_tmpl_id': product.product_tmpl_id.id,
+            'product_id': product.id,
+            'type': 'normal',
+            'product_qty': 1.0,
+            'bom_line_ids': [
+                (0, 0, {'product_id': screw.id, 'product_qty': 5.0}),
+                (0, 0, {
+                    'product_id': screw.id,
+                    'product_qty': 1.0,
+                    'product_uom_id': self.env.ref('uom.product_uom_dozen').id,
+                }),
+            ],
+        })
+        self._set_onhand(screw, self.stock_location, 60.0)
+
+        self.assertEqual(
+            self._compute_producible_qty(product),
+            3.0,
+            "One shelf needs 5 + 12 screws: 60 screws make 3 shelves",
         )
 
     def test_services_and_consumables_skipped(self):

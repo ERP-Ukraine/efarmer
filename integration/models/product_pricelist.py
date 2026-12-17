@@ -1,11 +1,14 @@
 # See LICENSE file for full copyright and licensing details.
 
+import logging
 from collections import defaultdict
 
 from odoo import api, models, fields, _
 from odoo.exceptions import ValidationError
 
 from ..tools import IS_FALSE
+
+_logger = logging.getLogger(__name__)
 
 
 FIXED = 'fixed'
@@ -69,6 +72,16 @@ class ProductPricelist(models.Model):
 
         for external_item in item_list:
             vals = self._prepare_item_vals_from_external(product_id, external_item, tax_include)
+
+            if not vals:
+                # The rule changes nothing (no fixed price and no reduction), so there is nothing to
+                # create. It must not stop the import of the other rules of the same product.
+                _logger.warning(
+                    'Integration "%s": pricelist item %s of "%s" has neither a price nor a reduction, skipped: %s',
+                    integration.name, external_item.get('id'), product_id.display_name, external_item,
+                )
+                continue
+
             item_id = PricelistItem.create(vals)
             item_ids |= item_id
 
@@ -135,20 +148,17 @@ class ProductPricelist(models.Model):
                 price_surcharge=-value,
                 compute_price=FORMULA,
             )
-        elif fixed_price:
+        elif fixed_price or item.get('has_fixed_price'):
+            # The flag keeps a real price 0 (free). Items of jobs queued before it existed do not have
+            # it and cannot tell 0 from "no price", so for them only a positive price counts.
             vals.update(
                 fixed_price=fixed_price,
                 compute_price=FIXED,
             )
         else:
-            raise ValidationError(_(
-                'Unsupported pricelist configuration detected for product "%s".\n\n'
-                'Details of the issue:\n'
-                '- Product ID: %s\n'
-                '- Item details: %s\n\n'
-                'Please check the product and pricelist configuration and ensure that valid price or '
-                'reduction data is provided.'
-            ) % (product.display_name, product.id, item))
+            # PrestaShop keeps rules without any effect (price = -1 and reduction = 0), for example for
+            # a customer group whose price is not changed. There is no item to build for them.
+            return False
 
         return vals
 
@@ -295,7 +305,9 @@ class ProductPricelistItem(models.Model):
             'min_quantity': int(self.min_quantity),
             'external_name': external_pricelist_id.name,
             'external_group_id': external_pricelist_id.code,
+            'currency_code': pricelist_id.currency_id.name,
             'price': (int(), price)[self.compute_price == FIXED],
+            'has_fixed_price': self.compute_price == FIXED,  # Tells a price of 0 from "no price"
             'reduction': (int(), price)[self.compute_price in (PERCENTAGE, FORMULA)],
             'reduction_type': self._get_reduction_type_for_integration(),
             'reduction_tax_included': integration.price_including_taxes,
@@ -303,17 +315,24 @@ class ProductPricelistItem(models.Model):
         return vals
 
     def get_external_item_ids(self, res_model, integration_id):
-        if res_model == 'product.template':
-            tmpl_id, var_id = self.product_tmpl_id.id, False
-        else:
-            tmpl_id, var_id = False, self.product_id.id
-
         domain = [
             ('item_id', '=', self.id),
-            ('variant_id', '=', var_id),
-            ('template_id', '=', tmpl_id),
             ('integration_id', '=', integration_id),
         ]
+
+        if res_model == 'product.template':
+            domain += [
+                ('variant_id', '=', False),
+                ('template_id', '=', self.product_tmpl_id.id),
+            ]
+        else:
+            # Before the variant fix a variant rule was exported and tracked as a template row; it is replaced too.
+            domain += [
+                '|',
+                '&', ('variant_id', '=', self.product_id.id), ('template_id', '=', False),
+                '&', ('variant_id', '=', False), ('template_id', '=', self.product_id.product_tmpl_id.id),
+            ]
+
         records = self.env['integration.product.pricelist.item.external'].search(domain)
         return records.mapped('external_item_id')
 

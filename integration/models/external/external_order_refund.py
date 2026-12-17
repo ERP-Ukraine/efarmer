@@ -80,21 +80,31 @@ class ExternalOrderRefund(models.Model):
         string='Is Placeholder',
         compute='_compute_is_placeholder',
         store=True,
-        help='True when total_refunded_amount == 0 and a linked return exists',
+        help='True when total_refunded_amount == 0, a linked return exists and no refund transaction is pending',
     )
 
-    @api.depends('total_refunded_amount', 'linked_return_id')
+    def _pending_transactions(self):
+        """Refund transactions the store has not completed yet."""
+        return self.transaction_ids.filtered(lambda x: x.is_refund and x.external_status == 'pending')
+
+    @api.depends('total_refunded_amount', 'linked_return_id', 'transaction_ids.external_status')
     def _compute_is_placeholder(self):
         for rec in self:
             rec.is_placeholder = (
                 rec.total_refunded_amount == 0
                 and bool(rec.linked_return_id)
+                and not rec._pending_transactions()
             )
 
     def _compute_is_ecommerce_ok(self):
-        """A refund is processable when it has a non-zero amount or a linked return."""
+        """A refund is processable when it has a non-zero amount, a linked return or a transaction pending in the store.
+
+        A pending transaction means the amount is not final yet; `_process` waits for it.
+        """
         for rec in self:
-            rec.is_ecommerce_ok = bool(rec.total_refunded_amount) or bool(rec.linked_return_id)
+            rec.is_ecommerce_ok = bool(
+                rec.total_refunded_amount or rec.linked_return_id or rec._pending_transactions()
+            )
 
     def _prepare_vals_from_external(self, data: dict) -> dict:
         vals = deepcopy(data)
@@ -239,6 +249,18 @@ class ExternalOrderRefund(models.Model):
     def _process(self):
         """Dispatch refund processing based on amount / linked-return / restock_type."""
         self.ensure_one()
+
+        # Until the store completes the refund payment the amount is not final, and a processed refund is not read again
+        if self._pending_transactions():
+            es.raise_error(
+                err_code='E526',
+                err_msg=_(
+                    'Refund %(code)s is still pending in the store. It will be processed when the store completes it.',
+                    code=self.external_str_id,
+                ),
+                support_contact=False,
+            )
+
         has_amount = self.total_refunded_amount > 0
         has_linked_return = bool(self.linked_return_id)
         restock_types = set(self.line_ids.mapped('restock_type'))
@@ -643,6 +665,8 @@ class ExternalOrderRefund(models.Model):
         lines_to_remove = self.env['account.move.line']
         lines_matched = set()
 
+        # The refund carries the discount in its own amounts, so the percentage copied from the invoice line is
+        # reset.
         for cn_line in credit_note.invoice_line_ids.filtered(
             lambda ln: ln.display_type == 'product'
         ):
@@ -660,18 +684,31 @@ class ExternalOrderRefund(models.Model):
                 cn_line.write({
                     'quantity': 1,
                     'price_unit': price_unit,
+                    'discount': 0.0,
                 })
                 continue
 
             product_id = cn_line.product_id.id
             if product_id in refund_line_map and product_id not in lines_matched:
                 refund_line = refund_line_map[product_id]
-                cn_line.write({
-                    'quantity': refund_line.quantity,
-                    'price_unit': self._get_credit_note_price(
-                        refund_line, cn_line.tax_ids, refund_line.original_unit_price,
-                    ),
-                })
+                if refund_line.quantity:
+                    cn_line.write({
+                        'quantity': refund_line.quantity,
+                        'price_unit': self._get_credit_note_price(
+                            refund_line, cn_line.tax_ids, refund_line.original_unit_price,
+                        ),
+                        'discount': 0.0,
+                    })
+                else:
+                    # Money refunded without units (e.g. a fee): credit the line amount, taxed only if the store
+                    # refunded tax on it.
+                    taxes = cn_line.tax_ids if refund_line.total_tax else self.env['account.tax']
+                    cn_line.write({
+                        'quantity': 1,
+                        'price_unit': self._get_credit_note_price(refund_line, taxes, refund_line.subtotal),
+                        'discount': 0.0,
+                        'tax_ids': [(6, 0, taxes.ids)],
+                    })
                 lines_matched.add(product_id)
             else:
                 lines_to_remove |= cn_line
@@ -1032,6 +1069,7 @@ class ExternalOrderRefund(models.Model):
             skip_external_entity_dispatch=True,
         ).create({
             'amount': self.total_refunded_amount,
+            'currency_id': (self.currency_id or credit_note.currency_id).id,
             'journal_id': refund_journal.id,
             'payment_date': payment_date,
             'communication': 'Refund of %s: %s' % (credit_note.name, self.note or ''),

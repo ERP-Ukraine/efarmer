@@ -94,7 +94,7 @@ class TestIntegrationResPartnerFactory(TestIntegrationResPartnerFactoryCommon):
 
     def test_update_customer_data_merges_billing_into_customer(self):
         """
-        Test merging billing data into customer when emails and names match.
+        Test merging billing data into customer when emails and names match, ignoring case and extra spaces.
         Also verifies that the merged data is used when creating a partner/company.
         """
         factory = self.env['integration.res.partner.factory'].create({
@@ -107,7 +107,7 @@ class TestIntegrationResPartnerFactory(TestIntegrationResPartnerFactoryCommon):
             'phone': '123',
         }
         billing_data = {
-            'person_name': 'Alice Smith',
+            'person_name': ' Alice  Smith ',
             'email': 'alice@example.com',
             'company_name': 'Alice Ltd',
             'company_reg_number': 'REG123',
@@ -256,6 +256,37 @@ class TestIntegrationResPartnerFactory(TestIntegrationResPartnerFactoryCommon):
         self.assertEqual(addresses['shipping'], customer)
         self.assertFalse(addresses['additional'])
 
+    def test_customer_without_country_takes_country_of_order_address(self):
+        """A customer without a country gets the billing country, else the shipping one, and keeps it later."""
+        def address(name, email, country_code=''):
+            return {'person_name': name, 'email': email, 'street': f'{name} St 1', 'country_code': country_code}
+
+        customer_data = {'id': 'buyer-1', 'person_name': 'Paul Becker', 'email': 'paul@example.com'}
+        factory = self._create_factory(
+            customer_data=dict(customer_data),
+            billing_data=address('Mia Holm', 'paul@example.com', 'DK'),
+            shipping_data=address('Lukas Meier', 'paul@example.com', 'CH'),
+        )
+        customer, addresses = factory.get_partner_and_addresses()
+
+        self.assertEqual(customer.country_id.code, 'DK')
+        self.assertFalse(customer.street)
+        self.assertEqual(addresses['shipping'].country_id.code, 'CH')
+
+        factory = self._create_factory(
+            customer_data=dict(customer_data),
+            billing_data=address('Lukas Meier', 'paul@example.com', 'CH'),
+        )
+        self.assertEqual(factory.get_partner_and_addresses()[0], customer)
+        self.assertEqual(customer.country_id.code, 'DK')
+
+        factory = self._create_factory(
+            customer_data={'id': 'buyer-2', 'person_name': 'Lena Vogt', 'email': 'lena@example.com'},
+            billing_data=address('Tom Vogt', 'lena@example.com'),
+            shipping_data=address('Eva Vogt', 'lena@example.com', 'CH'),
+        )
+        self.assertEqual(factory.get_partner_and_addresses()[0].country_id.code, 'CH')
+
     def test_manual_mapping_initial_import_raises_not_mapped(self):
         """Initial import with manual mapping and no existing partner raises NotMappedFromExternal."""
         self.integration_no_api_1.write({
@@ -335,6 +366,35 @@ class TestIntegrationResPartnerFactory(TestIntegrationResPartnerFactoryCommon):
 
         with self.assertRaises(NotMappedFromExternal):
             factory.validate_data()
+
+    def test_manual_mapping_guest_gets_own_contact(self):
+        """A guest has no external id to map, so its contact is created from the order as without manual mapping."""
+        default_customer = self.env['res.partner'].create({'name': 'Default Customer'})
+        self.integration_no_api_1.write({
+            'use_manual_customer_mapping': True,
+            'default_customer': default_customer.id,
+        })
+
+        def get_partner_and_addresses():
+            return self._create_factory(
+                customer_data={'person_name': 'Guest Buyer', 'email': 'guest@ex.com'},
+                billing_data={
+                    'person_name': 'Guest Buyer', 'company_name': 'Guest Co', 'street': 'Guest Str 1',
+                    'email': 'guest@ex.com',
+                },
+                shipping_data={'person_name': 'Receiver', 'street': 'Other Str 2', 'email': 'guest@ex.com'},
+            ).get_partner_and_addresses()
+
+        partner, addresses = get_partner_and_addresses()
+
+        self.assertEqual(partner.name, 'Guest Buyer')
+        self.assertEqual(partner.parent_id.name, 'Guest Co')
+        self.assertEqual(addresses['billing'].street, 'Guest Str 1')
+        self.assertEqual(addresses['shipping'].name, 'Receiver')
+        self.assertFalse(default_customer.child_ids)
+
+        # The next order of the same buyer uses the same contacts
+        self.assertEqual(get_partner_and_addresses(), (partner, addresses))
 
     def test_create_factory_guest_uses_billing_as_customer(self):
         """When customer_data is missing, billing_data is used to create customer (guest order)."""
@@ -514,6 +574,21 @@ class TestIntegrationResPartnerFactory(TestIntegrationResPartnerFactoryCommon):
         self.assertEqual(addresses['additional'], customer)
         self.assertFalse(customer.child_ids)
 
+    def test_billing_name_with_extra_spaces_reuses_customer(self):
+        """A billing name that differs from the customer name only in spaces (a store sent "Lisa " as the first
+        name) gives no second contact: the billing address is the customer."""
+        email = 'lisa@example.com'
+        factory = self._create_factory(
+            customer_data={'person_name': 'Lisa Brenner', 'email': email},
+            billing_data={'person_name': 'Lisa  Brenner ', 'email': email, 'street': 'Main St 1'},
+        )
+        customer, addresses = factory.get_partner_and_addresses()
+
+        self.assertEqual(addresses['billing'], customer)
+        self.assertEqual(customer.street, 'Main St 1')
+        self.assertFalse(customer.child_ids)
+        self.assertEqual(self.env['res.partner'].search_count([('email', '=', email)]), 1)
+
     def test_additional_company_address_in_company_only_mode(self):
         self.integration_no_api_1.skip_individual_contacts = True
         factory = self._create_factory(
@@ -615,3 +690,200 @@ class TestIntegrationResPartnerFactory(TestIntegrationResPartnerFactoryCommon):
         self.assertEqual(customer.parent_id, company)
         self.assertEqual(addresses['additional'].parent_id, company)
         self.assertFalse(self.env['res.partner'].search([('name', '=', 'Different API Name')]))
+
+    def test_customer_matched_to_company_by_vat_without_company_name(self):
+        integration = self.integration_no_api_1
+        integration.write({
+            'customer_company_vat_field': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+            'use_vat_only_company_search': True,
+            'ignore_vat_validation': True,
+        })
+        company = self.env['res.partner'].create({
+            'name': 'VAT Only Company',
+            'is_company': True,
+            'company_id': integration.company_id.id,
+            'ref': 'REG456',
+        })
+        factory = self._create_factory(
+            customer_data={'person_name': 'B2B Buyer', 'email': 'buyer@example.com'},
+            billing_data={
+                'person_name': 'B2B Buyer',
+                'email': 'buyer@example.com',
+                'company_reg_number': 'REG 456',
+                'street': 'Billing St',
+            },
+        )
+
+        customer, __ = factory.get_partner_and_addresses()
+
+        self.assertEqual(customer.parent_id, company)
+        self.assertEqual(
+            self.env['res.partner'].search_count([
+                ('ref', '=', 'REG456'),
+                ('is_company', '=', True),
+            ]),
+            1,
+        )
+
+    def test_company_by_vat_matches_hyphenated_stored_vat(self):
+        integration = self.integration_no_api_1
+        integration.write({
+            'customer_company_vat_field': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+            'use_vat_only_company_search': True,
+            'ignore_vat_validation': True,
+        })
+        company = self.env['res.partner'].create({
+            'name': 'Hyphenated Company',
+            'is_company': True,
+            'company_id': integration.company_id.id,
+            'ref': 'REG-789',
+        })
+        factory = self._create_factory(
+            customer_data={'person_name': 'B2B Buyer', 'email': 'buyer@example.com'},
+            billing_data={
+                'person_name': 'B2B Buyer',
+                'email': 'buyer@example.com',
+                'company_reg_number': 'REG-789',
+            },
+        )
+
+        customer, __ = factory.get_partner_and_addresses()
+
+        self.assertEqual(customer.parent_id, company)
+
+    def test_customer_stays_individual_when_vat_matches_no_company(self):
+        integration = self.integration_no_api_1
+        integration.write({
+            'customer_company_vat_field': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+            'use_vat_only_company_search': True,
+        })
+        factory = self._create_factory(
+            customer_data={'person_name': 'Unknown Buyer', 'email': 'unknown@example.com'},
+            billing_data={
+                'person_name': 'Unknown Buyer',
+                'email': 'unknown@example.com',
+                'company_reg_number': 'UNKNOWN123',
+                'street': 'Billing St',
+            },
+        )
+
+        customer, __ = factory.get_partner_and_addresses()
+
+        self.assertFalse(customer.parent_id)
+        self.assertFalse(self.env['res.partner'].search([('ref', '=', 'UNKNOWN123')]))
+
+    def test_vat_without_company_name_is_ignored_when_vat_search_disabled(self):
+        integration = self.integration_no_api_1
+        integration.write({
+            'customer_company_vat_field': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+            'use_vat_only_company_search': False,
+        })
+        self.env['res.partner'].create({
+            'name': 'VAT Only Company',
+            'is_company': True,
+            'company_id': integration.company_id.id,
+            'ref': 'REG789',
+        })
+        factory = self._create_factory(
+            customer_data={'person_name': 'B2B Buyer', 'email': 'buyer@example.com'},
+            billing_data={
+                'person_name': 'B2B Buyer',
+                'email': 'buyer@example.com',
+                'company_reg_number': 'REG789',
+                'street': 'Billing St',
+            },
+        )
+
+        customer, __ = factory.get_partner_and_addresses()
+
+        self.assertFalse(customer.parent_id)
+
+    def test_company_only_mode_falls_back_to_contact_when_vat_matches_no_company(self):
+        integration = self.integration_no_api_1
+        integration.write({
+            'customer_company_vat_field': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+            'use_vat_only_company_search': True,
+            'skip_individual_contacts': True,
+        })
+        factory = self._create_factory(
+            customer_data={'person_name': 'B2B Buyer', 'email': 'buyer@example.com'},
+            billing_data={
+                'person_name': 'B2B Buyer',
+                'email': 'buyer@example.com',
+                'company_reg_number': 'NOREG321',
+            },
+        )
+
+        customer, __ = factory.get_partner_and_addresses()
+
+        self.assertFalse(customer.is_company)
+        self.assertFalse(customer.parent_id)
+        self.assertFalse(self.env['res.partner'].search([('ref', '=', 'NOREG321')]))
+
+    def test_duplicate_vat_companies_raise_error(self):
+        integration = self.integration_no_api_1
+        integration.write({
+            'customer_company_vat_field': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+            'use_vat_only_company_search': True,
+        })
+        for name in ('Company A', 'Company B'):
+            self.env['res.partner'].create({
+                'name': name,
+                'is_company': True,
+                'company_id': integration.company_id.id,
+                'ref': 'DUPL123',
+            })
+
+        factory = self._create_factory(
+            customer_data={'person_name': 'B2B Buyer', 'email': 'buyer@example.com'},
+            billing_data={
+                'person_name': 'B2B Buyer',
+                'email': 'buyer@example.com',
+                'company_reg_number': 'DUPL123',
+            },
+        )
+
+        with self.assertRaises(ApiImportError) as error:
+            factory.get_partner_and_addresses()
+
+        self.assertIn('E115', str(error.exception))
+
+    def test_manual_mapping_skips_vat_company_resolution(self):
+        integration = self.integration_no_api_1
+        integration.write({
+            'customer_company_vat_field': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+            'use_vat_only_company_search': True,
+            'use_manual_customer_mapping': True,
+        })
+        for name in ('Company A', 'Company B'):
+            self.env['res.partner'].create({
+                'name': name,
+                'is_company': True,
+                'company_id': integration.company_id.id,
+                'ref': 'DUPL999',
+            })
+        mapped_partner = self.env['res.partner'].create({'name': 'Mapped Buyer'})
+        mapped_partner.create_mapping(integration, 'manual-dup-1')
+
+        factory = self._create_factory(
+            customer_data={'id': 'manual-dup-1', 'person_name': 'Mapped Buyer', 'email': 'mapped@example.com'},
+            billing_data={
+                'person_name': 'Mapped Buyer',
+                'email': 'mapped@example.com',
+                'company_reg_number': 'DUPL999',
+            },
+        )
+
+        customer, __ = factory.get_partner_and_addresses()
+
+        self.assertEqual(customer, mapped_partner)
+
+    def test_vat_outside_eu_is_checked_by_base_vat(self):
+        partner_model = self.env['res.partner']
+        if not partner_model._is_base_vat_installed:
+            self.skipTest('base_vat is not installed')
+
+        norway = self.env.ref('base.no')
+
+        self.assertTrue(partner_model._validate_integration_vat('NO995525828MVA', norway)[0])
+        self.assertFalse(partner_model._validate_integration_vat('NO995525829MVA', norway)[0])

@@ -152,6 +152,15 @@ class ExternalOrderTransaction(models.Model):
             .filtered(lambda x: x.invoice_is_posted and x.invoice_to_pay)
 
         if not invoices:
+            # An 'in_payment' invoice still has an amount to pay when its payments created no journal entry. Take
+            # one only: for several invoices the wizard pays each residual in full, ignoring the transaction amount.
+            invoices = self.erp_order_id.actual_invoice_ids.filtered(
+                lambda x: x.invoice_is_posted
+                and x.invoice_in_payment
+                and x.currency_id.compare_amounts(x.invoice_amount_to_pay, 0) > 0
+            )[:1]
+
+        if not invoices:
             self.internal_info = _('No unpaid invoices found for this order')
             self.mark_skipped()
             return False, []
@@ -167,7 +176,8 @@ class ExternalOrderTransaction(models.Model):
                 active_model=invoices._name,
                 default_integration_id=self.integration_id.id,
             ).create({
-                'amount': self.get_amount(),
+                'amount': self.float_amount,
+                'currency_id': self.get_currency().id,
                 'journal_id': self.get_journal(),
                 'payment_date': self.get_payment_date(),
                 'payment_difference_handling': 'open',
@@ -273,8 +283,8 @@ class ExternalOrderTransaction(models.Model):
 
         return journal.id
 
-    def get_amount(self, no_writeoff: bool = False):
-        """Convert external amount to Odoo invoice currency"""
+    def get_currency(self):
+        """Get the Odoo currency of the transaction amount"""
         if not self.currency:
             raise es.ValidationError(_('Currency code is missing in the transaction data.'))
         external_currency = self.env['res.currency'].search([
@@ -286,8 +296,13 @@ class ExternalOrderTransaction(models.Model):
                 _('Currency "%s" is not configured in Odoo. Please add this currency to continue.') % self.currency
             )
 
+        return external_currency
+
+    def get_amount(self, no_writeoff: bool = False):
+        """Convert external amount to Odoo invoice currency"""
+        external_currency = self.get_currency()
         order = self.erp_order_id
-        order_currency = order.pricelist_id.currency_id
+        order_currency = order.currency_id
 
         if order_currency.id != external_currency.id:
             amount = external_currency._convert(

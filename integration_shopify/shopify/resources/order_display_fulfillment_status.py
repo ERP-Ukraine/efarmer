@@ -33,6 +33,10 @@ ORDER_DISPLAY_FULFILLMENT_STATUS_MAP = {
         'Unfulfilled',
         'None of the items in the order have been fulfilled.'
     ),
+    'FULFILLMENT_NOT_REQUIRED': (
+        'Fulfillment Not Required',
+        'The order has no items left to fulfill. Read as "UNFULFILLED" by the connector.'
+    ),
 
     # ----- Replaced
     'OPEN': (
@@ -73,6 +77,7 @@ class OrderDisplayFulfillmentStatus(StatusAbstract):
     request_declined = 'REQUEST_DECLINED'
     scheduled = 'SCHEDULED'
     unfulfilled = 'UNFULFILLED'
+    fulfillment_not_required = 'FULFILLMENT_NOT_REQUIRED'
 
     # ----- Replaced
     open = 'OPEN'
@@ -111,6 +116,10 @@ class OrderDisplayFulfillmentStatus(StatusAbstract):
     @property
     def is_unfulfilled(self):
         return self == self.unfulfilled
+
+    @property
+    def is_fulfillment_not_required(self):
+        return self == self.fulfillment_not_required
 
     @property
     def mapping(self):

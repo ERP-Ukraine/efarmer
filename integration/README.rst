@@ -6,6 +6,29 @@ Change Log
 
 |
 
+* 2.5.0 (2026-12-17)
+    - [NEW] Added "Periodic Tasks" under "Configuration": checks that the connector runs on a schedule, each with an on/off switch, an interval and "Run Now". For example, "Check Webhooks" runs every hour and reports a webhook that the store turned off or removed as a failed job.
+    - [NEW] Added "Orders", "Unprocessed", "Products" and "Failed Jobs" buttons to the store form, with the same counters as the store card in "Stores".
+    - [IMP] Improved the speed of stock changes, such as validating a delivery, for products used in many kits: only the changed variants and the kits built from them are exported, not all variants of the related products.
+    - [IMP] Improved "Search Companies by VAT Number Only": the company is now also found when the customer left the company name empty in the store. If several companies have this VAT number, the import stops and lists them.
+    - [IMP] Improved 'Calculate Stock for "Manufacture" BoMs': products with a "Subcontracting" BoM are now counted too.
+    - [IMP] Removed "Re-fetch on Next Process" from external orders that already have a sales order, where it had no effect.
+    - [FIX] Fixed "Export Inventory Now", "Scheduled Inventory Sync", "Export Stock to Stores" and order cancellation failing with "Expected singleton: job.log(...)" when several products are involved (Odoo 17.0 and 18.0 only).
+    - [FIX] Fixed payments and refunds being registered in the wrong currency ("Auto-Apply Payments from E-Commerce System", "Enable Returns & Refunds Sync") when the payment journal has another currency: for example, DKK 2,800 became EUR 2,800.
+    - [FIX] Fixed an order without a company name going to a company or to one of its contacts, for example when the customer had ordered for that company before. Such orders now go to a separate contact.
+    - [FIX] Fixed imported orders getting no fiscal position when the billing name differs from the customer name: a customer without a country now gets the country of its billing or shipping address (Odoo 19.0 and 20.0 only).
+    - [FIX] Fixed a second contact with the same name being created when the billing name differs from the customer name only in spaces.
+    - [FIX] Fixed "Order Total Difference Correction" not being applied to orders with a total of 0, for example orders paid in full with a coupon or a gift card.
+    - [FIX] Fixed import of guest orders failing when "Enable Manual Customer Mapping" is on. A guest has no account in the store to map, so the customer and the addresses are now created from the order.
+    - [FIX] Fixed order import failing with "'res.partner' object has no attribute 'simple_vat_check'" for a company VAT number from outside the EU when "VAT Number Validation" is installed (Odoo 19.0 only).
+    - [FIX] Fixed kit stock not being exported by "Scheduled Inventory Sync" and "Export Inventory Now", or after a change to a Bill of Materials. A changed Bill of Materials no longer sends stock to stores with "Real-Time Inventory Updates" off.
+    - [FIX] Fixed 'Calculate Stock for "Manufacture" BoMs' sending too much stock when the product has a BoM that is not used, such as a BoM of another variant, or when a component is on several BoM lines.
+    - [FIX] Fixed translated texts of products, categories and attributes being replaced on import by the text of a store language that has no language in Odoo.
+    - [FIX] Fixed further payments of an order being skipped with "No unpaid invoices found for this order" when an earlier payment left the invoice "In Payment" with an amount still to pay (Odoo 18.0, 19.0 and 20.0 only).
+    - [FIX] Fixed credit notes created from refunds being lower than the refund when the order line has a discount and "Add Discounts as a Separate Order Lines" is off: the discount was applied a second time.
+    - [FIX] Fixed an order imported already shipped and returned getting stuck: the delivery from the store failed with "Cannot validate this delivery: ... has returns that have not been processed yet".
+    - [FIX] Other improvements and fixes implemented to boost overall performance, stability, and reliability.
+
 * 2.4.1 (2026-12-09)
     - [FIX] Other improvements and fixes implemented to boost overall performance, stability, and reliability.
 

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data>
+
+        <record id="job_function_sale_integration_import_variant_sale_channels" model="queue.job.function">
+            <field name="model_id" ref="integration.model_sale_integration"/>
+            <field name="method">import_variant_sale_channels</field>
+            <field name="channel_id" ref="integration.channel_product_template"/>
+        </record>
+
+        <record id="job_function_product_template_external_import_variant_publications" model="queue.job.function">
+            <field name="model_id" ref="integration.model_integration_product_template_external"/>
+            <field name="method">import_variant_publications</field>
+            <field name="channel_id" ref="integration.channel_product_template"/>
+        </record>
+
+    </data>
+</odoo>

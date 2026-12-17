@@ -7,7 +7,7 @@ from odoo.tests import TransactionCase, tagged
 class TestSupportsReturnsRefunds(TransactionCase):
     """The Returns & Refunds tab is opened by the connector's own `supports_returns_refunds` flag."""
 
-    SUPPORTED = {'shopify', 'woocommerce'}
+    SUPPORTED = {'shopify', 'woocommerce', 'opencart'}
 
     def test_flag_is_true_only_for_connectors_with_returns_support(self):
         integration_model = self.env['sale.integration']

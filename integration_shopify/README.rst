@@ -16,6 +16,42 @@ Change Log
 
 |
 
+* 2.5.0 (2026-12-17)
+    - [NEW] Added sales channels per variant for Shopify products with several variants: select them in "Variant Sales Channels" on the variant, and product export publishes or unpublishes it to match. To start, click "Import Variant Sales Channels" on the "Products" tab of the store and activate the "Product Variant Sales Channels" field mapping.
+    - [NEW] Added "Periodic Tasks" under "Configuration": checks that the connector runs on a schedule, each with an on/off switch, an interval and "Run Now". For example, "Check Webhooks" runs every hour and reports a webhook that the store turned off or removed as a failed job.
+    - [NEW] Added "Orders", "Unprocessed", "Products" and "Failed Jobs" buttons to the store form, with the same counters as the store card in "Stores".
+    - [IMP] Updated the Shopify Admin GraphQL API from 2026-07 to 2026-10.
+    - [IMP] Improved the "Store ID" field of the Shopify connection wizard: it now also accepts the full admin URL, such as https://admin.shopify.com/store/awesome-shop. A custom store domain is refused with an explanation before you are sent to Shopify.
+    - [IMP] Improved the "Receive One Order" job: its result now says that the order was received, or why it was skipped, for example because of the "Sales Channels" or "Merchant Business Entities" setting.
+    - [IMP] Improved the speed of stock changes, such as validating a delivery, for products used in many kits: only the changed variants and the kits built from them are exported, not all variants of the related products.
+    - [IMP] Improved "Search Companies by VAT Number Only": the company is now also found when the customer left the company name empty in the store. If several companies have this VAT number, the import stops and lists them.
+    - [IMP] Improved 'Calculate Stock for "Manufacture" BoMs': products with a "Subcontracting" BoM are now counted too.
+    - [IMP] Removed "Re-fetch on Next Process" from external orders that already have a sales order, where it had no effect.
+    - [FIX] Fixed order import and the export of its shipment to Shopify failing with "Expected graphql-orm single object: DeliveryMethod(0)" when the order has an item that needs no shipping, such as a deposit.
+    - [FIX] Fixed the export of shipments to Shopify failing with "invalid value for trackingInfo.url" when "Send Tracking URL" is on and the carrier returns a list of tracking links, for example Sendcloud after the December 2026 Odoo update.
+    - [FIX] Fixed Shopify orders without a customer, such as guest orders, being imported with the "Default Customer" as customer and delivery address. The customer and the addresses are now created from the order.
+    - [FIX] Fixed Shopify order webhooks (paid, fulfilled, cancelled, refunds, returns) importing orders created before the "Orders Cut-off date".
+    - [FIX] Fixed an order that was already cancelled in Shopify before its first import being created in Odoo without lines. It is now imported with its lines and total, then cancelled.
+    - [FIX] Fixed Shopify refunds that are still pending when Odoo reads them being skipped or left in draft without a credit note. "Refresh Pending Refunds" in "Periodic Tasks" now checks them every hour, for up to 30 days.
+    - [FIX] Fixed "Test Connection" failing with a 401 error on Shopify stores whose access token has expired, for example in a test copy of the database where scheduled actions are off. The token is now renewed first.
+    - [FIX] Fixed "Import Images for the Product" jobs failing with "404: Page not found" after a product was updated in Shopify.
+    - [FIX] Fixed Shopify product import reading only the first 50 metafields of a product or variant, so the mapped Odoo field of a later metafield was cleared. Up to 250 metafields are now read.
+    - [FIX] Fixed product import linking the "Shopify Product Category" to a category of another Shopify store when several Shopify stores are connected.
+    - [FIX] Fixed "Export Inventory Now", "Scheduled Inventory Sync", "Export Stock to Stores" and order cancellation failing with "Expected singleton: job.log(...)" when several products are involved (Odoo 17.0 and 18.0 only).
+    - [FIX] Fixed payments and refunds being registered in the wrong currency ("Auto-Apply Payments from E-Commerce System", "Enable Returns & Refunds Sync") when the payment journal has another currency: for example, DKK 2,800 became EUR 2,800.
+    - [FIX] Fixed an order without a company name going to a company or to one of its contacts, for example when the customer had ordered for that company before. Such orders now go to a separate contact.
+    - [FIX] Fixed imported orders getting no fiscal position when the billing name differs from the customer name: a customer without a country now gets the country of its billing or shipping address (Odoo 19.0 and 20.0 only).
+    - [FIX] Fixed a second contact with the same name being created when the billing name differs from the customer name only in spaces.
+    - [FIX] Fixed "Order Total Difference Correction" not being applied to orders with a total of 0, for example orders paid in full with a coupon or a gift card.
+    - [FIX] Fixed order import failing with "'res.partner' object has no attribute 'simple_vat_check'" for a company VAT number from outside the EU when "VAT Number Validation" is installed (Odoo 19.0 only).
+    - [FIX] Fixed kit stock not being exported by "Scheduled Inventory Sync" and "Export Inventory Now", or after a change to a Bill of Materials. A changed Bill of Materials no longer sends stock to stores with "Real-Time Inventory Updates" off.
+    - [FIX] Fixed 'Calculate Stock for "Manufacture" BoMs' sending too much stock when the product has a BoM that is not used, such as a BoM of another variant, or when a component is on several BoM lines.
+    - [FIX] Fixed translated texts of products, categories and attributes being replaced on import by the text of a store language that has no language in Odoo.
+    - [FIX] Fixed further payments of an order being skipped with "No unpaid invoices found for this order" when an earlier payment left the invoice "In Payment" with an amount still to pay (Odoo 18.0, 19.0 and 20.0 only).
+    - [FIX] Fixed credit notes created from refunds being lower than the refund when the order line has a discount and "Add Discounts as a Separate Order Lines" is off: the discount was applied a second time.
+    - [FIX] Fixed an order imported already shipped and returned getting stuck: the delivery from the store failed with "Cannot validate this delivery: ... has returns that have not been processed yet".
+    - [FIX] Other improvements and fixes implemented to boost overall performance, stability, and reliability.
+
 * 2.4.1 (2026-12-09)
     - [IMP] Improved the connection export for Shopify: the exported data no longer includes the token that renews access, so a copy made from it cannot make the original database lose access to the store.
     - [IMP] Improved the authorization of a neutralized database copy, for example an Odoo.sh staging database: the Shopify connection is shown as not connected, and authorizing the Shopify app of the original database is refused. Connect a separate Shopify app to the copy.
@@ -30,6 +66,7 @@ Change Log
     - [IMP] Improved webhook handling: when Odoo cannot process a webhook, it now returns an error to the store instead of reporting success. Shopify and WooCommerce switch a webhook off after repeated failures: if that happens, fix the cause and click "Create Webhooks".
     - [IMP] Removed the "Dynamic Attribute Import Mode" setting. Variant attributes created by import now always use "Instantly", and existing attributes keep their mode. To keep an attribute dynamic, create it in Odoo before the import.
     - [IMP] Improved the background jobs that apply imported stock levels: the title names the product and location, and the result shows the new stock level or why the product was skipped (kit, not tracked, tracked by lots or serial numbers).
+    - [FIX] Fixed stock import from the store skipping products tracked by quantity (Odoo 20.0 only).
     - [FIX] Fixed webhooks being rejected with "webhook invalid shop domain" for stores connected with a short Store ID, so orders, fulfillments and other updates stopped reaching Odoo.
     - [FIX] Fixed a security issue in the OAuth connection: the callback is now accepted only when Shopify signed it for the store and user of the open authentication wizard.
     - [FIX] Fixed marking an order as paid in Shopify failing with "Access denied for returns field" when the app has no permissions for returns.
@@ -40,7 +77,7 @@ Change Log
     - [FIX] Fixed the authentication wizard offering the old Basic API secret as "Secret Key" when switching to OAuth after "Reset Credentials".
     - [FIX] Fixed "Export Stock to Stores" on a product sending stock to stores where stock synchronization is turned off. The notification now lists the skipped stores.
     - [FIX] Fixed "Run Validation Test" checking the products of all companies in multi-company databases, which could time out and report false duplicated references.
-    - [FIX] Fixed stock export jobs started by "Export Stock to Stores" or by the scheduled stock export not being listed in "View Synchronization History" of the product.
+    - [FIX] Fixed stock export jobs started by "Export Stock to Stores" or by the scheduled stock export not being listed in "View Synchronization History" of the product. Only jobs created after the update are listed (Odoo 17.0 and 18.0 only).
     - [FIX] Fixed the status menu in the top bar stacking breadcrumbs with every click, and showing an empty frame when there are no active stores. It now offers a "Go to Stores" button in that case.
     - [FIX] Fixed the configuration check asking to add extension modules, such as Shopify Payout Reports, to "server_wide_modules" in "odoo.conf".
     - [FIX] Fixed the empty "External Company Name" field being shown when adding a contact or address on the partner form.

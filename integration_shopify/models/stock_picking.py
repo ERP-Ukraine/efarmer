@@ -60,7 +60,15 @@ class StockPicking(models.Model):
     @property
     def carrier_tracking_url_prop(self):
         self.ensure_one()
-        return self.carrier_id.integration_send_tracking_url and self.carrier_tracking_url or False
+        if not (self.carrier_id.integration_send_tracking_url and self.carrier_tracking_url):
+            return False
+
+        trackers = self.get_multiple_carrier_tracking()
+        if isinstance(trackers, list):
+            # Multi-parcel carriers give a JSON list of [number, url] pairs; Shopify takes a single url
+            return trackers[0][1] if trackers else False
+
+        return self.carrier_tracking_url
 
     def to_export_format(self, integration: 'models.Model'):
         result = super().to_export_format(integration)

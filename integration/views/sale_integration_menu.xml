@@ -51,6 +51,12 @@
                   groups="integration.group_integration_manager"
                   sequence="70"/>
 
+        <menuitem id="periodic_tasks_menu"
+                  name="Periodic Tasks"
+                  parent="configuration_menu"
+                  action="integration_periodic_task_action"
+                  sequence="30"/>
+
         <menuitem id="settings_menu"
                   name="Settings"
                   parent="configuration_menu"

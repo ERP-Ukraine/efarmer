@@ -71,6 +71,7 @@
                             Enter your store ID found in your Shopify admin URL.
                             For example, if your URL is <i>https://admin.shopify.com/store/awesome-shop</i>,
                             enter <i>awesome-shop</i> here.
+                            Pasting the full admin URL or the <i>awesome-shop.myshopify.com</i> domain also works.
                         </div>
 
                         <field name="client_id" required="not access_granted" invisible="not use_oauth" readonly="access_granted"/>

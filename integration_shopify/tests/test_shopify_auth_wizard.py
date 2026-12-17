@@ -1,5 +1,7 @@
 # See LICENSE file for full copyright and licensing details.
 
+from unittest.mock import patch
+
 from odoo.tests import Form, tagged
 
 from .init_integration_shopify import IntegrationShopifyBase
@@ -53,3 +55,14 @@ class TestShopifyAuthWizard(IntegrationShopifyBase):
         self.assertEqual(form.url, 'awesome-shop')
         self.assertEqual(form.client_id, 'oauth_client_id')
         self.assertEqual(form.secret_key, 'oauth_client_secret')
+
+    def test_failed_connection_test_keeps_the_store_connected(self):
+        """A timeout says nothing about the access, and a store without access gets no new token."""
+        self.integration.set_settings_value('access_granted', 'True')
+        wizard = self.integration.create_auth_wizard()
+
+        with patch.object(type(wizard), '_build_and_test_client_from_wizard', side_effect=TimeoutError('timed out')):
+            wizard.test_connection()
+
+        self.assertEqual(wizard.error_message, 'timed out')
+        self.assertTrue(self.integration.api_access_granted)

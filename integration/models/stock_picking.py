@@ -362,10 +362,12 @@ class StockPicking(models.Model):
         button before the delivery can be validated — otherwise they risk
         over-shipping goods the customer was already refunded for. Only
         outgoing pickings block; multi-step warehouse internal moves
-        (pick/pack with code='internal') pass through unchanged.
+        (pick/pack with code='internal') pass through unchanged, and so does a
+        delivery validated from a fulfillment of the store.
         """
+        check_returns = not self.env.context.get('skip_pending_returns_check')
         for picking in self:
-            if picking.is_outgoing_type and picking.has_pending_external_returns:
+            if check_returns and picking.is_outgoing_type and picking.has_pending_external_returns:
                 es.raise_error(
                     err_code='E523',
                     err_msg=_(
@@ -495,7 +497,8 @@ class StockPicking(models.Model):
             )
             self.carrier_id = carrier.id
 
-        return self.with_context(**PKG_CONTEXT).button_validate()
+        # The goods have already left the store, and their return waits for this delivery: it must not block it.
+        return self.with_context(**PKG_CONTEXT, skip_pending_returns_check=True).button_validate()
 
     def _check_for_fulfill(self, lines: models.Model):  # lines: external.order.fulfillment.line
         return all(self._check_qty_availability(x.external_str_id, x.quantity) for x in lines)

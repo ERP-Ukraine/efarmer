@@ -254,6 +254,27 @@ class TestPendingReturnsSafetyNet(ReturnsRefundsAccountingTestBase):
         ).button_validate()
         self.assertEqual(outgoing.state, 'done')
 
+    def test_fulfillment_of_the_store_validates_the_delivery_with_a_pending_return(self):
+        """An order imported already shipped and returned: the delivery goes first, then its return."""
+        order = self._create_order()
+        ret = self._create_return(order)
+        fulfillment = self.env['external.order.fulfillment'].create({
+            'external_str_id': 'ff-sn-%s' % order.id,
+            'erp_order_id': order.id,
+            'state': 'success',
+            'line_ids': [(0, 0, {'external_str_id': 'ext-line-sn', 'quantity': 1})],
+        })
+
+        fulfillment.validate()
+
+        self.assertEqual(fulfillment.internal_status, 'done', fulfillment.internal_info)
+        self.assertEqual(fulfillment.picking_id.state, 'done')
+
+        ret.validate()
+
+        self.assertEqual(ret.internal_status, 'done', ret.internal_info)
+        self.assertEqual(ret.picking_ids.return_id, fulfillment.picking_id)
+
     # The intentionally-omitted test for "internal picking not blocked" —
     # the guard filters on picking_type_id.code == 'outgoing' (a one-line
     # check at the top of button_validate), and reconstructing a multi-step

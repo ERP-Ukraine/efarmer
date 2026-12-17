@@ -95,6 +95,18 @@ class TestShopifyPickupFulfillmentOrders(IntegrationShopifyBase):
         move.assert_not_called()
         split.assert_not_called()
 
+    def test_fulfillment_order_without_delivery_method_is_moved_like_a_shipment(self):
+        """A fulfillment order of a non-shippable item (e.g. a deposit) has no delivery method and is no pickup."""
+        no_method = _fulfillment_order(1, location_id=111, method_type='SHIPPING', lines=[(100, 3)])
+        no_method['deliveryMethod'] = None
+
+        moved, move, split = self._prepare([no_method], picking_location=222, lines=[(100, 3)])
+
+        self.assertTrue(moved)
+        move.assert_called_once()
+        self.assertEqual(move.call_args.args[1], 222)
+        split.assert_not_called()
+
     def test_shipping_fulfillment_order_is_moved_to_the_picking_location(self):
         """Regression guard: moving shipping fulfillment orders is the feature that must keep working."""
         shipping = _fulfillment_order(1, location_id=111, method_type='SHIPPING', lines=[(100, 3)])

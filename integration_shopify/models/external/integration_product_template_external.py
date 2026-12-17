@@ -7,6 +7,24 @@ from odoo.addons.integration.tools import MergeableDict
 class IntegrationProductTemplateExternal(models.Model):
     _inherit = 'integration.product.template.external'
 
+    def import_variant_publications(self):
+        """Fill the sales channels of the linked variants of this product with their actual Shopify publications."""
+        self.ensure_one()
+        integration = self.integration_id
+        if not integration.is_integration_shopify:
+            raise NotImplementedError
+
+        publications = integration.adapter.get_variant_publications(self.code)
+
+        for external in self.external_product_variant_ids:
+            variant = external.odoo_record
+
+            if variant and external.variant_code in publications:
+                # Storing what the store already has must not export the product back
+                variant.with_context(skip_product_export=True).shopify_variant_sale_channel_ids = (
+                    variant._shopify_variant_channels_command(integration.id, publications[external.variant_code])
+                )
+
     def import_translations(self, force_import: bool = False):
         self.ensure_one()
         if not self.integration_id.is_integration_shopify:

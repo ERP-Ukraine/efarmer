@@ -91,6 +91,10 @@ class IntegrationResPartnerProxy(models.TransientModel):
         if not self.integration_id.is_integration_shopify:
             return partner
 
+        # A guest order has no Shopify customer to read metafields for.
+        if not self.external_id:
+            return partner
+
         metafield_mappings = self.integration_id.customer_metafield_mapping_ids
 
         if not metafield_mappings:

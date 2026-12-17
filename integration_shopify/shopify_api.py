@@ -10,7 +10,7 @@ from copy import deepcopy
 from collections import defaultdict
 from datetime import datetime  # NOQA
 from dateutil import parser
-from typing import List, Dict
+from typing import List, Dict, Union
 
 import requests
 
@@ -338,6 +338,12 @@ class ShopifyAPIClient(AbsApiClient):
 
         return result
 
+    def get_webhook_statuses(self, external_ids: list):
+        subscriptions = self.gql.WebhookSubscription.get_by_ids(external_ids)
+
+        # A subscription has no status: Shopify deletes it after repeated failed deliveries
+        return {subscription.id_str: 'active' for subscription in subscriptions}
+
     def unlink_existing_webhooks(self, external_ids: list = None):
         if not external_ids:
             return False
@@ -355,6 +361,18 @@ class ShopifyAPIClient(AbsApiClient):
 
         sale_channels = data['fields'].pop('sale_channels', None)
 
+        # Variant channels are not Shopify variant fields, so they are taken out before the payload is built
+        variant_sale_channels = []
+        for variant_data in data['products']:
+            channels = variant_data['fields'].pop('variant_sale_channels', None)
+            known_channels = variant_data['fields'].pop('variant_known_sale_channels', None)
+            if channels is not None:
+                variant_sale_channels.append((variant_data, channels, known_channels))
+
+        if variant_sale_channels:
+            # Checked before the product is created: a failure after it would lose the mappings of the new product
+            self._check_variant_publication_scopes()
+
         if external_id:
             product = self._update_product(external_id, data)
         else:
@@ -362,9 +380,72 @@ class ShopifyAPIClient(AbsApiClient):
 
         mappings = product._serialize_to_mappings(data)
 
+        # Variants first, so a new product never shows a variant that has to stay unpublished
+        if variant_sale_channels:
+            self._update_variant_sale_channels(product.gid, variant_sale_channels)
+
         self._update_product_sale_channels(product, sale_channels)
 
         return mappings
+
+    @check_scope('read_publications', 'write_publications')
+    def _check_variant_publication_scopes(self) -> None:
+        """Raise when the store has not granted the scopes the variant sales channels need."""
+
+    def _update_variant_sale_channels(self, product_id: Union[int, str], variant_sale_channels: list) -> None:
+        """
+        Publish and unpublish the variants of the product only where the desired channels differ from the actual ones.
+
+        :param product_id: Shopify product id
+        :param variant_sale_channels: list of (serialized variant, desired sales channel ids, ids Odoo knows)
+        """
+        variant_publications = self.get_variant_publications(product_id)
+
+        reference_field = variant_sale_channels[0][0]['reference_api_field']
+        references = {x.id_str: getattr(x, reference_field) for x in self.gql.Product.get_by_pk(product_id).variants}
+
+        for variant_data, desired_channels, known_channels in variant_sale_channels:
+            variant_id = self._find_shopify_variant_id(references, variant_data)
+
+            # The product is already changed in the store, so a variant that is not found is skipped, not raised
+            if not variant_id:
+                _logger.warning(
+                    'Shopify "%s": variant "%s" is not found in the product, its sales channels are not updated',
+                    self._integration_name, variant_data['reference'],
+                )
+                continue
+
+            current_channels = variant_publications.get(variant_id, set())
+
+            to_publish = set(desired_channels) - current_channels
+            # A channel Odoo has not imported yet is left as it is: the merchant cannot see or select it here
+            to_unpublish = (current_channels & set(known_channels)) - set(desired_channels)
+
+            if not to_publish and not to_unpublish:
+                continue
+
+            self.gql.ProductVariant.set(id=variant_id).update_publications(to_publish, to_unpublish)
+
+    def _find_shopify_variant_id(self, references: dict, variant_data: dict) -> str:
+        """
+        A new variant has no id yet, so it is found by the same reference the mappings are made by.
+
+        :param references: {Shopify variant id: its reference}
+        :param variant_data: serialized variant
+        :return: Shopify variant id, empty when the product has no such variant
+        """
+        own_id = self.gql.ProductVariant.set(id=variant_data['gid']).id_str if variant_data['gid'] else ''
+
+        for variant_id, reference in references.items():
+            if own_id:
+                found = variant_id == own_id
+            else:
+                found = reference == variant_data['reference']
+
+            if found:
+                return variant_id
+
+        return ''
 
     def _update_product_sale_channels(self, product, sale_channels) -> None:
         if sale_channels is None:
@@ -975,6 +1056,24 @@ class ShopifyAPIClient(AbsApiClient):
 
         return order.to_odoo_format()
 
+    @check_scope('read_orders')
+    def receive_refunds(self, refund_ids: list) -> list:
+        """Receive refunds with their transactions, without reading their orders.
+
+        :param refund_ids: external refund ids
+        :return: for each refund found, the `order_refund` and `payment_transactions` of an order's data
+        """
+        use_customer_currency = self._settings['use_customer_currency']
+        refunds = self.gql.Refund.get_by_ids(refund_ids, body=self.gql.Refund._tmpl.REFUND_REFRESH_BODY)
+
+        return [
+            {
+                'order_refund': x.to_odoo_format(use_customer_currency),
+                'payment_transactions': [y.to_odoo_format(use_customer_currency) for y in x.transactions],
+            }
+            for x in refunds
+        ]
+
     @check_scope(
         'read_orders',
         'read_merchant_managed_fulfillment_orders',
@@ -1199,6 +1298,11 @@ class ShopifyAPIClient(AbsApiClient):
         publications = self.gql.Publication.get_batch()
         return [x.to_odoo_format() for x in publications]
 
+    @check_scope('read_products', 'read_publications')
+    def get_variant_publications(self, product_id: Union[int, str]) -> dict:
+        _logger.info('Shopify "%s": get_variant_publications()', self._integration_name)
+        return self.gql.Product.set(id=product_id).get_variant_publications()
+
     def get_pricelists(self):
         _logger.info('Shopify "%s": get_pricelists(). Not implemented.', self._integration_name)
         return []
@@ -1312,6 +1416,7 @@ class ShopifyAPIClient(AbsApiClient):
 
         status_list = self.gql.OrderDisplayFulfillmentStatus.to_list(
             exclude=[
+                'fulfillment_not_required',
                 'open',
                 'pending_fulfillment',
                 'restocked',
@@ -1497,10 +1602,16 @@ class ShopifyAPIClient(AbsApiClient):
     def get_image_data(self, src):
         response = requests.get(src)
 
-        if response.ok:
-            return base64.b64encode(response.content)
+        if not response.ok:
+            raise ShopifyApiError(_(
+                'Could not download the image from "%(url)s": HTTP %(status)s %(reason)s'
+            ) % {
+                'url': src,
+                'status': response.status_code,
+                'reason': response.reason,
+            })
 
-        raise ShopifyApiError(response.text)
+        return base64.b64encode(response.content)
 
     @check_scope('read_products', 'read_inventory')
     def get_stock_levels(self, external_location_id: str) -> dict:

@@ -255,7 +255,14 @@ class ProductTemplate(models.Model):
     def _get_tmpl_id_for_log(self):
         return self.id
 
-    def _export_inventory_on_template(self, integration_id: int):
+    def _export_inventory_on_template(self, integration_id: int, variants=None):
+        """
+        Create a stock export job per variant of this template.
+
+        :param integration_id: int, the store to export to
+        :param variants: `product.product` recordset of this template, all its variants when not given
+        :return: list of jobs, or None
+        """
         self.ensure_one()
 
         integration = self.env['sale.integration'].browse(integration_id)
@@ -264,7 +271,10 @@ class ProductTemplate(models.Model):
         if self.exclude_from_synchronization:
             return None
 
-        variants = self.product_variant_ids.filtered(lambda x: integration in x.integration_ids)
+        if variants is None:
+            variants = self.product_variant_ids
+
+        variants = variants.filtered(lambda x: integration in x.integration_ids)
         if not variants:
             _logger.info('%s: export inventory task was skipped for %s', integration.name, self)
             return None
@@ -1041,11 +1051,11 @@ class ProductTemplate(models.Model):
         if force_sync_pricelist:
             pricelist_ids = item_ids = None
 
-        def _format_result(prices):
+        def _format_result(record, prices):
             return (
-                self.id,
-                self._name,
-                self.get_external_code(integration_id),
+                record.id,
+                record._name,
+                record.get_external_code(integration_id),
                 prices,
                 force_sync_pricelist,
             )
@@ -1066,11 +1076,11 @@ class ProductTemplate(models.Model):
                 raise_error=raise_error,
             )
             if force_sync_pricelist or v_prices_list:
-                variant_data = _format_result(v_prices_list)
+                variant_data = _format_result(variant, v_prices_list)
                 variant_data_list.append(variant_data)
 
         if force_sync_pricelist or t_prices_list or variant_data_list:
-            tmpl_data = _format_result(t_prices_list)
+            tmpl_data = _format_result(self, t_prices_list)
             return tmpl_data, variant_data_list
 
         return tuple()

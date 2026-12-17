@@ -46,6 +46,12 @@ from . import test_product_sync_history
 from . import test_catalog_validation_company
 from . import test_installation_wizard_server_wide
 from . import test_product_force_export_inventory
+from . import test_kit_stock_export
 from . import test_job_import_buttons
 from . import test_supports_returns_refunds
 from . import test_total_amount_difference_filter
+from . import test_product_pricelist_import
+from . import test_order_total_difference_correction
+from . import test_periodic_tasks
+from . import test_check_webhooks
+from . import test_external_order_transaction

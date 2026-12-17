@@ -40,6 +40,25 @@ class AccountMove(models.Model):
         assert len(self) <= 1, _('Recordsets not allowed')
         return self.payment_state in ('not_paid', 'partial')
 
+    @property
+    def invoice_in_payment(self):
+        self.ensure_one()
+        return self.payment_state == 'in_payment'
+
+    @property
+    def invoice_amount_to_pay(self):
+        """Residual minus payments registered without a journal entry: they leave the residual unchanged.
+
+        Selects the payments that Odoo's account.move._compute_payment_state counts as 'in_payment'.
+        """
+        self.ensure_one()
+        pending_payments = self.matched_payment_ids.filtered(lambda x: not x.move_id and x.state == 'in_process')
+        pending_amount = sum(
+            x.currency_id._convert(x.amount, self.currency_id, self.company_id, x.date) for x in pending_payments
+        )
+
+        return self.amount_residual - pending_amount
+
     def action_post(self):
         # Inside the action_post() method invokes _invoice_paid_hook() because of
         # invoice may be zero amounted. In this case it is automatically marked as paid

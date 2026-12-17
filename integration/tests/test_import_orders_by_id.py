@@ -51,6 +51,31 @@ class TestImportOrdersById(OdooIntegrationInit):
         with self._patch_adapter(integration, None), self.assertRaises(ApiImportError):
             integration.fetch_order_by_id('missing', raise_error=True)
 
+    def test_fetch_order_job_result_reports_the_outcome(self):
+        integration = self.integration_no_api_1
+        found_order = {'id': 'X', 'data': {}, 'updated_at': '2026-06-22T05:00:00Z'}
+
+        # Creating the input file starts the order processing, which is not what is checked here
+        with (
+            self._patch_adapter(integration, found_order),
+            patch.object(type(integration), '_create_input_file_from_received_data', return_value=MagicMock()),
+        ):
+            result = integration.fetch_order_by_id_and_report('X')
+
+        self.assertIn('was received', result)
+        self.assertIn('X', result)
+        self.assertTrue(result.startswith(f'{integration.name}: '))
+
+        with (
+            self._patch_adapter(integration, found_order),
+            patch.object(type(integration), 'filter_received_orders', return_value=[]),
+        ):
+            result = integration.fetch_order_by_id_and_report('X')
+
+        self.assertIn('was not imported', result)
+        self.assertIn('X', result)
+        self.assertTrue(result.startswith(f'{integration.name}: '))
+
     def test_fetch_order_by_id_returns_recordset_when_filtered_out(self):
         # A filtered-out order is a deliberate skip, not an error: it never raises (even with
         # raise_error=True) and yields an empty recordset.

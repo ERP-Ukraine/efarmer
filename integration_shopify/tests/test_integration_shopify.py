@@ -4,6 +4,7 @@ from odoo.tests import tagged
 from odoo.tools import mute_logger
 from odoo.exceptions import UserError
 from odoo.addons.integration.tools import Adapter
+from odoo.addons.integration.exceptions import ErrorStore as es
 
 from .patch import ShopifyAPIClientPatchTest, ShopifyGraphQLPatchTest
 from .init_integration_shopify import IntegrationShopifyBase
@@ -11,6 +12,8 @@ from .init_integration_shopify import IntegrationShopifyBase
 
 ORDER_ID = '100500'
 ORDER_ID_FP = '100510'
+ORDER_WITHOUT_CUSTOMER_ID = '100511'
+ORDER_WITH_GUEST_CONTACT_ID = '100512'
 
 
 @tagged('post_install', '-at_install', 'test_integration_shopify')
@@ -20,8 +23,10 @@ class TestIntegrationShopify(IntegrationShopifyBase):
     def setUpClass(cls):
         super(TestIntegrationShopify, cls).setUpClass()
 
+        variant_channels = cls.env.ref('integration_shopify.shopify_ecommerce_field_variant_sale_channels')
         cls.env['product.ecommerce.field.mapping'].with_context(active_test=False).search([
             ('integration_id', '=', cls.integration.id),
+            ('ecommerce_field_id', '!=', variant_channels.id),
         ]).write({
             'active': True,
             'export_enabled': True,
@@ -60,6 +65,34 @@ class TestIntegrationShopify(IntegrationShopifyBase):
 
     def test_get_wh(self):
         self.assertEqual(self.integration._get_wh_from_external_location('73153839000'), self.wh)
+
+    def test_find_taxonomy_category_prefers_own_store_over_other_store_with_same_code(self):
+        TaxonomyCategory = self.env['external.taxonomy.category']
+        other = self.env.ref('integration.integration_no_api_1')
+
+        # The other store's category sorts first by name, so an unscoped search would return it
+        TaxonomyCategory.create({'name': 'Acoustic Bass', 'code': 'ae-2-8-7-2-5', 'integration_id': other.id})
+        own = TaxonomyCategory.create({
+            'name': 'Bass Guitars',
+            'code': 'ae-2-8-7-2-5',
+            'integration_id': self.integration.id,
+        })
+
+        category = TaxonomyCategory.find_category(self.integration, {'id': 'ae-2-8-7-2-5', 'name': 'Bass Guitars'})
+        self.assertEqual(category, own, 'The category of the current store must be returned')
+
+    def test_find_taxonomy_category_of_own_store(self):
+        TaxonomyCategory = self.env['external.taxonomy.category']
+        other = self.env.ref('integration.integration_no_api_1')
+
+        TaxonomyCategory.create({'name': 'Bass Guitars', 'code': 'ae-2-8-7-2-5', 'integration_id': other.id})
+
+        with self.assertRaises(es.NoExternal, msg='A category of another store must not be found'):
+            TaxonomyCategory.find_category(
+                self.integration,
+                {'id': 'ae-2-8-7-2-5', 'name': 'Bass Guitars'},
+                raise_if_not_found=True,
+            )
 
     def test_integration_settings_patch(self):
         self.assertTrue(isinstance(self.adapter, Adapter))
@@ -364,31 +397,9 @@ class TestIntegrationShopify(IntegrationShopifyBase):
         self.assertEqual(addresses['customer']['person_name'], 'Przeciętny Kowalski')
         self.assertEqual(addresses['customer']['customer_locale'], 'pl')
 
-        # Use default Customer address due to not order.billing_address
-        self.assertEqual(addresses['billing']['phone'], '+48123234346')
-        self.assertEqual(addresses['billing']['person_name'], 'Przeciętny Kowalski')
-        self.assertEqual(addresses['billing']['customer_locale'], 'pl')
-        self.assertEqual(addresses['billing']['company_name'], 'Przeciętny COmpany')
-        self.assertEqual(addresses['billing']['street'], 'Księdza Pawła Lexa 100')
-        self.assertEqual(addresses['billing']['street2'], '')
-        self.assertEqual(addresses['billing']['city'], 'Ruda Śląska')
-        self.assertEqual(addresses['billing']['country_code'], 'PL')
-        self.assertEqual(addresses['billing']['state_code'], '')
-        self.assertEqual(addresses['billing']['zip'], '01-123')
-        self.assertEqual(addresses['billing']['type'], 'invoice')
-
-        # Use default Customer address due to not order.shipping_address and order.shipping_matches_shipping
-        self.assertEqual(addresses['shipping']['phone'], '+48123234346')
-        self.assertEqual(addresses['shipping']['person_name'], 'Przeciętny Kowalski')
-        self.assertEqual(addresses['shipping']['customer_locale'], 'pl')
-        self.assertEqual(addresses['shipping']['company_name'], 'Przeciętny COmpany')
-        self.assertEqual(addresses['shipping']['street'], 'Księdza Pawła Lexa 100')
-        self.assertEqual(addresses['shipping']['street2'], '')
-        self.assertEqual(addresses['shipping']['city'], 'Ruda Śląska')
-        self.assertEqual(addresses['shipping']['country_code'], 'PL')
-        self.assertEqual(addresses['shipping']['state_code'], '')
-        self.assertEqual(addresses['shipping']['zip'], '01-123')
-        self.assertFalse(addresses['shipping'].get('type', False))
+        # The customer's default address must not become the order address.
+        self.assertEqual(addresses['billing'], {})
+        self.assertEqual(addresses['shipping'], {})
 
         self.assertTrue(bool(order.delivery_method))
 
@@ -401,7 +412,192 @@ class TestIntegrationShopify(IntegrationShopifyBase):
         self.assertEqual(len(order.fulfillment_orders), 1)
         self.assertEqual(len(order.line_items), 2)
 
+    def test_order_delivery_method_skips_fulfillment_order_without_delivery_method(self):
+        order = self.adapter.gql.Order.set(**{
+            'id': 'gid://shopify/Order/13696050004351',
+            'fulfillmentOrders': [
+                {
+                    'id': 'gid://shopify/FulfillmentOrder/1',
+                    'status': 'OPEN',
+                    'deliveryMethod': {
+                        'id': 'gid://shopify/DeliveryMethod/1',
+                        'presentedName': 'Shipping',
+                        'methodType': 'SHIPPING',
+                        'serviceCode': 'custom',
+                    },
+                },
+                {
+                    'id': 'gid://shopify/FulfillmentOrder/2',
+                    'status': 'OPEN',
+                    'deliveryMethod': None,
+                },
+            ],
+        })
+
+        delivery_method = order.delivery_method
+
+        self.assertEqual(delivery_method.id, 1, 'The delivery method of the shippable fulfillment order must be used')
+
+    def test_order_delivery_method_returns_default_for_non_shippable_fulfillment_orders(self):
+        order = self.adapter.gql.Order.set(**{
+            'id': 'gid://shopify/Order/13696050004351',
+            'fulfillmentOrders': [
+                {
+                    'id': 'gid://shopify/FulfillmentOrder/1',
+                    'status': 'OPEN',
+                    'deliveryMethod': None,
+                },
+            ],
+        })
+
+        self.assertFalse(order.delivery_method, 'An order without a delivery method must fall back to the default one')
+
     @mute_logger('odoo.addons.integration.tools')
+    def test_parse_customer_data_without_customer_keeps_shipping_address(self):
+        adapter = self.integration.adapter
+        order_dict = adapter.receive_order(ORDER_WITHOUT_CUSTOMER_ID)
+        order = adapter.gql.Order.set(**order_dict['data'])
+
+        addresses = order.parse_customer_data()
+
+        # The order has no customer, so the contact comes from the order itself.
+        self.assertEqual(addresses['customer'], {
+            'person_name': 'Jane',
+            'customer_locale': 'en',
+        })
+        self.assertEqual(addresses['billing'], {})
+
+        # An address id is not a customer id and must not reach the partner factory.
+        self.assertNotIn('id', addresses['shipping'])
+        self.assertEqual(addresses['shipping']['person_name'], 'Jane')
+        self.assertEqual(addresses['shipping']['phone'], '5550000001')
+        self.assertEqual(addresses['shipping']['street'], '1 Example Street')
+        self.assertEqual(addresses['shipping']['city'], 'Springfield')
+        self.assertEqual(addresses['shipping']['country_code'], 'US')
+        self.assertEqual(addresses['shipping']['zip'], '00000')
+        self.assertEqual(addresses['shipping']['customer_locale'], 'en')
+
+        default_customer = self.env['res.partner'].create({'name': 'Default Customer'})
+        self.integration.default_customer = default_customer
+
+        factory = self.env['integration.res.partner.factory'].create_factory(
+            self.integration.id,
+            customer_data=addresses['customer'],
+            billing_data=addresses['billing'],
+            shipping_data=addresses['shipping'],
+        )
+
+        self.assertTrue(factory.customer_proxy)
+        self.assertFalse(factory.customer_proxy.external_id)
+
+        partner, _addresses = factory.get_partner_and_addresses()
+
+        self.assertNotEqual(partner, default_customer)
+        self.assertEqual(partner.name, 'Jane')
+        self.assertEqual(partner.street, '1 Example Street')
+        self.assertEqual(partner.lang, self.env.ref('base.lang_en').code)
+
+    @mute_logger('odoo.addons.integration.tools')
+    def test_guest_order_contact_details_are_taken_from_the_order(self):
+        adapter = self.integration.adapter
+        order_dict = adapter.receive_order(ORDER_WITH_GUEST_CONTACT_ID)
+        order = adapter.gql.Order.set(**order_dict['data'])
+
+        addresses = order.parse_customer_data()
+
+        # The billing address gives the contact identity, the order gives email and phone.
+        self.assertEqual(addresses['customer'], {
+            'email': 'guest@example.com',
+            'phone': '+15550000002',
+            'person_name': 'John Doe',
+            'customer_locale': 'en',
+        })
+        self.assertEqual(addresses['billing']['street'], '2 Billing Street')
+        self.assertEqual(addresses['shipping']['street'], '1 Example Street')
+        self.assertEqual(addresses['billing']['email'], 'guest@example.com')
+        self.assertEqual(addresses['shipping']['email'], 'guest@example.com')
+        self.assertNotIn('id', addresses['billing'])
+        self.assertNotIn('id', addresses['shipping'])
+
+        factory_data = {
+            'customer_data': addresses['customer'],
+            'billing_data': addresses['billing'],
+            'shipping_data': addresses['shipping'],
+        }
+        factory = self.env['integration.res.partner.factory'].create_factory(
+            self.integration.id, **factory_data,
+        )
+        partner, _addresses = factory.get_partner_and_addresses()
+
+        self.assertTrue(factory.customer_proxy)
+        self.assertFalse(factory.customer_proxy.external_id)
+        self.assertEqual(partner.name, 'John Doe')
+        self.assertEqual(partner.email, 'guest@example.com')
+
+        # Importing the same guest again must reuse the contact found by email.
+        factory = self.env['integration.res.partner.factory'].create_factory(
+            self.integration.id, **factory_data,
+        )
+        same_partner, _addresses = factory.get_partner_and_addresses()
+
+        self.assertEqual(same_partner, partner)
+
+    @mute_logger('odoo.addons.integration.tools')
+    def test_guest_order_skips_metafields_when_customer_has_no_external_id(self):
+        self.env['integration.metafield.mapping'].create({
+            'integration_id': self.integration.id,
+            'type': 'customer',
+            'metafield_key': 'guest_key',
+            'metafield_namespace': 'custom',
+            'odoo_field_id': self.env['ir.model.fields']._get('res.partner', 'ref').id,
+        })
+
+        adapter = self.integration.adapter
+        order_dict = adapter.receive_order(ORDER_WITHOUT_CUSTOMER_ID)
+        order = adapter.gql.Order.set(**order_dict['data'])
+        addresses = order.parse_customer_data()
+
+        factory = self.env['integration.res.partner.factory'].create_factory(
+            self.integration.id,
+            customer_data=addresses['customer'],
+            billing_data=addresses['billing'],
+            shipping_data=addresses['shipping'],
+        )
+        partner, _addresses = factory.get_partner_and_addresses()
+
+        # Reading customer metafields needs a Shopify customer id, a guest has none.
+        self.assertTrue(factory.customer_proxy)
+        self.assertEqual(partner.name, 'Jane')
+
+    @mute_logger('odoo.addons.integration.tools')
+    def test_guest_order_creates_customer_with_manual_mapping(self):
+        adapter = self.integration.adapter
+        order_dict = adapter.receive_order(ORDER_WITHOUT_CUSTOMER_ID)
+        order = adapter.gql.Order.set(**order_dict['data'])
+
+        addresses = order.parse_customer_data()
+
+        default_customer = self.env['res.partner'].create({'name': 'Default Customer'})
+        self.integration.write({
+            'default_customer': default_customer.id,
+            'use_manual_customer_mapping': True,
+        })
+
+        factory = self.env['integration.res.partner.factory'].create_factory(
+            self.integration.id,
+            customer_data=addresses['customer'],
+            billing_data=addresses['billing'],
+            shipping_data=addresses['shipping'],
+        )
+        partner, resolved = factory.get_partner_and_addresses()
+
+        # A guest has no external id to map, so the customer is created from the order.
+        self.assertTrue(factory.customer_proxy)
+        self.assertFalse(factory.customer_proxy.external_id)
+        self.assertEqual(partner.name, 'Jane')
+        self.assertEqual(resolved['shipping'].street, '1 Example Street')
+        self.assertNotIn(default_customer, partner | resolved['billing'] | resolved['shipping'])
+
     # The freshly-imported payment transaction is validated before the invoice exists (task3,
     # further down, creates it) — _validate() correctly skips it ("No unpaid invoices found
     # for this order"), which the base validate() logs as a WARNING. Expected here, not a bug.
@@ -440,16 +636,15 @@ class TestIntegrationShopify(IntegrationShopifyBase):
         self.assertEqual(order.partner_id.type, 'contact')
         self.assertEqual(order.partner_id.company_type, 'person')
         self.assertEqual(order.partner_id.name, 'Przeciętny Kowalski')
-        self.assertEqual(order.partner_id.city, 'Ruda Śląska')
-        self.assertEqual(order.partner_id.phone.replace(' ', ''), '+48123234346')
+        self.assertEqual(order.partner_id.phone.replace(' ', ''), '+48123234456')
         self.assertEqual(order.partner_id.email, 'przecietny-kowalski@mail.pl')
-        self.assertEqual(order.partner_id.country_id, self.env.ref('base.pl'))
-        self.assertEqual(order.partner_id.zip, '01-123')
-        self.assertEqual(order.partner_id.street, 'Księdza Pawła Lexa 100')
         self.assertFalse(order.partner_id.company_name)
         self.assertFalse(order.partner_id.is_company)
         self.assertEqual(order.partner_id.lang, self.env.ref('base.lang_pl').code)
         self.assertEqual(order.partner_id.category_id.name, self.integration.name)
+
+        self.assertEqual(order.partner_invoice_id, order.partner_id)
+        self.assertEqual(order.partner_shipping_id, order.partner_id)
 
         self.assertEqual(order.pricelist_id.company_id, self.company)
         self.assertEqual(order.pricelist_id.currency_id, self.env.ref('base.PLN'))

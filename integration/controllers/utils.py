@@ -43,12 +43,36 @@ def _unpack_verification(result):
     return is_verified, message, WEBHOOK_OK if is_verified else WEBHOOK_BAD_REQUEST
 
 
+def _describe_webhook_sender():
+    """
+    Summarise the request headers that identify who sent a webhook (shop domain, topic, webhook id).
+
+    Signatures, keys and proxy headers are left out: they identify nothing, and secrets should not reach logs.
+    """
+    skipped = ('hmac', 'signature', 'key', 'forwarded', 'real-ip')
+    headers = request.httprequest.headers
+    parts = [
+        f'{name}: {value}'
+        for name, value in headers.items()
+        if name.lower().startswith('x-') and not any(word in name.lower() for word in skipped)
+    ]
+    if headers.get('User-Agent'):
+        parts.append(f'User-Agent: {headers["User-Agent"]}')
+    return '; '.join(parts) or 'no identifying headers'
+
+
 def build_environment(func):
     """
     Build environment from the webhook request.
     """
     @wraps(func)
     def wrapper(*args, **kw):
+        # Consume the body before any early return. After the response werkzeug discards an unread body with a
+        # blocking read that only ends when the client closes the connection; behind the Odoo.sh proxy that holds
+        # the request thread for about a minute, and a stream of rejected webhooks then exhausts the worker's
+        # request slots, so the proxy answers 429 to everyone.
+        request.httprequest.get_data()
+
         db = kw.get('dbname')
         if not db:
             message = 'Database name is missing.'
@@ -58,7 +82,9 @@ def build_environment(func):
         kw['dbname'] = db
         if db not in db_list(force=True):
             message = f'Database "{db}" not found!'
-            _logger.error(message)
+            # Name the sender: a store keeps calling a database long after it is gone, and its subscription can
+            # only be removed once the shop and the app behind it are known.
+            _logger.error('%s Sender: %s', message, _describe_webhook_sender())
             return webhook_response(message, WEBHOOK_BAD_REQUEST)
 
         if not request.env or request.db != db:

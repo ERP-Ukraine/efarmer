@@ -403,6 +403,9 @@ class ErrorStore:
                 'product_name',
             ],
         ),
+        'E115': ErrorInfo(
+            error_type=ApiImportError,
+        ),
         'E116': ErrorInfo(
             error_type=ApiImportError,
         ),
@@ -410,6 +413,10 @@ class ErrorStore:
         # must always carry err_msg - without it format_message() fails on E000.
         'E117': ErrorInfo(error_type=ValidationError),
         'E118': ErrorInfo(error_type=ValidationError),
+        # WooCommerce order or Shipment Tracking plugin not found on tracking export
+        'E119': ErrorInfo(error_type=UserError),
+        # WooCommerce Shipment Tracking carrier is not chosen for the delivery method or not offered by the store
+        'E120': ErrorInfo(error_type=UserError),
         # E5xx — Returns & Refunds processing errors.
         # No format_method: messages live next to the raise sites in
         # external_order_refund.py / external_order_return.py and are passed
@@ -451,6 +458,15 @@ class ErrorStore:
         'E522': ErrorInfo(error_type=UserError),
         # Outgoing-picking validation blocked by pending external return
         'E523': ErrorInfo(error_type=UserError),
+        # Store webhooks disabled or removed on the store side
+        'E525': ErrorInfo(error_type=UserError),
+        # Refund transaction not completed by the store yet (soft)
+        'E526': ErrorInfo(error_type=PrerequisiteNotMet),
+        # E6xx — PrestaShop special prices.
+        'E601': ErrorInfo(error_type=ValidationError),     # two pricelists of one customer group share a currency
+        'E602': ErrorInfo(error_type=UserError),           # the pricelist currency is not active in PrestaShop
+        # E6xx — connection setup. Messages live next to the raise sites, as for E5xx.
+        'E614': ErrorInfo(error_type=UserError),           # store ID not recognised in auth wizard input
     }
 
     def __new__(cls):

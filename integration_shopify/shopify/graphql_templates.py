@@ -573,6 +573,8 @@ class GraphQLTemplate:
         }
     """ % PRODUCT_OPTION_VALUE_BODY
 
+    # `barcode` is deprecated since API 2026-10 in favour of the `barcodes` connection (up to 20 typed values).
+    # It still returns the first barcode only; no removal date is announced yet.
     PRODUCT_VARIANT_BODY = """
         id
         product {
@@ -594,7 +596,7 @@ class GraphQLTemplate:
         selectedOptions {
             %s
         }
-        metafields(first: 50) {
+        metafields(first: 250) {
             nodes {
                 %s
             }
@@ -659,7 +661,7 @@ class GraphQLTemplate:
         featuredMedia {
             id
         }
-        metafields(first: 50) {
+        metafields(first: 250) {
             nodes {
                 %s
             }
@@ -1040,7 +1042,22 @@ class GraphQLTemplate:
         companyName
     """
 
-    ORDER_REFUND_BODY = """
+    REFUND_TRANSACTION_BODY = """
+        id
+        kind
+        status
+        amountSet {
+            %s
+        }
+        parentTransaction {
+            id
+            kind
+        }
+        gateway
+        processedAt
+    """ % MONEY_BAG_BODY
+
+    _ORDER_REFUND_TMPL = """
         id
         createdAt
         note
@@ -1090,18 +1107,7 @@ class GraphQLTemplate:
         transactions(first: 10) {
             edges {
                 node {
-                    id
-                    kind
-                    status
-                    amountSet {
-                        %s
-                    }
-                    parentTransaction {
-                        id
-                        kind
-                    }
-                    gateway
-                    processedAt
+                    %s
                 }
             }
         }
@@ -1110,14 +1116,27 @@ class GraphQLTemplate:
             status
             name
         }
-    """ % (
+    """
+
+    ORDER_REFUND_BODY = _ORDER_REFUND_TMPL % (
         MONEY_BAG_BODY,
         MONEY_BAG_BODY,
         MONEY_BAG_BODY,
         MONEY_BAG_BODY,
         MONEY_BAG_BODY,
         MONEY_BAG_BODY,
+        REFUND_TRANSACTION_BODY,
+    )
+
+    # The refund of the periodic refresh is applied alone, so its transactions carry everything an order's do
+    REFUND_REFRESH_BODY = _ORDER_REFUND_TMPL % (
         MONEY_BAG_BODY,
+        MONEY_BAG_BODY,
+        MONEY_BAG_BODY,
+        MONEY_BAG_BODY,
+        MONEY_BAG_BODY,
+        MONEY_BAG_BODY,
+        ORDER_TRANSACTION_BODY,
     )
 
     ORDER_RETURN_BODY = """
@@ -2163,6 +2182,46 @@ class GraphQLTemplate:
             }
         }
     """ % (PUBLICATION_BODY, USER_ERRORS_BODY_1)
+
+    MUTATION_PUBLISHABLE_PUBLISH = """
+        mutation publishablePublish($id: ID!, $input: [PublicationInput!]!) {
+            publishablePublish(id: $id, input: $input) {
+                userErrors {
+                    %s
+                }
+            }
+        }
+    """ % USER_ERRORS_BODY_1
+
+    MUTATION_PUBLISHABLE_UNPUBLISH = """
+        mutation publishableUnpublish($id: ID!, $input: [PublicationInput!]!) {
+            publishableUnpublish(id: $id, input: $input) {
+                userErrors {
+                    %s
+                }
+            }
+        }
+    """ % USER_ERRORS_BODY_1
+
+    # `%s` takes the cursor argument of the variants page; a variant sits on a few channels, so 50 per page is enough
+    PRODUCT_GET_VARIANT_PUBLICATIONS_BODY = """
+        variants(first: 250%s) {
+            nodes {
+                id
+                resourcePublicationsV2(first: 50) {
+                    nodes {
+                        publication {
+                            id
+                        }
+                    }
+                }
+            }
+            pageInfo {
+                endCursor
+                hasNextPage
+            }
+        }
+    """
 
     # --- Shopify Payments payouts (RDCN-1288) ---
 

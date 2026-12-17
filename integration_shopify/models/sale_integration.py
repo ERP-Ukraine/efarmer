@@ -1,6 +1,7 @@
 #  See LICENSE file for full copyright and licensing details.
 
 import logging
+from datetime import timedelta
 
 from odoo import api, models, fields, SUPERUSER_ID, _
 from odoo.tools import ormcache, SQL
@@ -14,6 +15,9 @@ from .shopify_oauth_mixin import _TOKEN_MARGIN_ON_USE
 
 
 _logger = logging.getLogger(__name__)
+
+# Shopify Payments keeps a refund pending for about a day; a month without completion is a case for a manual look
+PENDING_REFUND_MAX_AGE_DAYS = 30
 
 
 class SaleIntegration(models.Model):
@@ -145,6 +149,21 @@ class SaleIntegration(models.Model):
             'webhooks with a new secret after rotation.'
         ),
     )
+
+    def _get_variant_publications(self, product_id) -> dict:
+        """
+        Publications of the variants of a product, read once per transaction: the import of a product calls it for
+        each of its variants.
+        """
+        self.ensure_one()
+        # The cursor cache is reset with each transaction, `ormcache` would keep stale publications between jobs
+        cache = self.env.cr.cache.setdefault('shopify_variant_publications', {})
+        key = (self.id, str(product_id))
+
+        if key not in cache:
+            cache[key] = self.adapter.get_variant_publications(product_id)
+
+        return cache[key]
 
     def is_shopify(self):
         self.ensure_one()
@@ -687,6 +706,46 @@ class SaleIntegration(models.Model):
 
         return super(SaleIntegration, self)._retrieve_webhook_routes()
 
+    def _periodic_refresh_pending_refunds(self):
+        """Periodic task: bring in the refunds Shopify has completed since Odoo read them.
+
+        Shopify Payments keeps a refund transaction pending for about a day and sends no event when it completes.
+        Only the refunds that wait are read, and only those no longer pending are applied, which queues the standard
+        processing of their orders.
+
+        :return: False when the store does not sync refunds, True otherwise
+        """
+        self.ensure_one()
+
+        if not self.enable_returns_refunds_sync:
+            return False
+
+        transactions = self.env['external.order.transaction'].search([
+            ('erp_order_id.integration_id', '=', self.id),
+            ('kind', '=', 'refund'),
+            ('external_status', '=', 'pending'),
+            ('create_date', '>=', fields.Datetime.now() - timedelta(days=PENDING_REFUND_MAX_AGE_DAYS)),
+            ('external_refund_id.internal_status', 'in', ['draft', 'failed']),
+        ])
+        refunds = {x.external_str_id: x for x in transactions.external_refund_id}
+        if not refunds:
+            return True
+
+        data_by_order = {}
+        for answer in self.adapter.receive_refunds(list(refunds)):
+            if any(x['external_status'] == 'pending' for x in answer['payment_transactions']):
+                continue
+
+            order = refunds[answer['order_refund']['external_str_id']].erp_order_id
+            data = data_by_order.setdefault(order, {'order_refunds': [], 'payment_transactions': []})
+            data['order_refunds'].append(answer['order_refund'])
+            data['payment_transactions'].extend(answer['payment_transactions'])
+
+        for order, data in data_by_order.items():
+            order._apply_values_from_external(data)
+
+        return True
+
     def _build_adapter(self):
         # Not when disconnected, like the cron: the refresh token is dead, and each try would ask Shopify again
         if (
@@ -814,6 +873,59 @@ class SaleIntegration(models.Model):
             _('%s sales channel(s) imported.') % len(channels), title=_('Import Sales Channels'),
         )
 
+    def action_import_variant_sale_channels(self):
+        """Button entry point: queue `import_variant_sale_channels`, as a store can hold many products."""
+        self.ensure_one()
+        job_kwargs = self._job_kwargs_import_variant_sale_channels()
+        self.with_context(
+            company_id=self.company_id.id,
+            job_integration_id=self.id,
+            job_integration_job_type='product',
+        ).with_delay(**job_kwargs).import_variant_sale_channels()
+
+        return self.display_integration_notification(
+            _('Import of variant sales channels is queued.'), title=_('Import Variant Sales Channels'),
+        )
+
+    def _job_kwargs_import_variant_sale_channels(self):
+        return {
+            'identity_key': f'import_variant_sale_channels-{self.id}',
+            'description': f'{self.name}: Import Variant Sales Channels',
+        }
+
+    def _job_kwargs_import_variant_publications(self, external_id, name):
+        return {
+            'identity_key': f'import_variant_publications-{self.id}-{external_id}',
+            'description': f'{self.name}: Import Variant Sales Channels of "{name}" [{external_id}]',
+        }
+
+    def import_variant_sale_channels(self):
+        """Queue the import of the actual Shopify publications for each linked product of this store."""
+        self.ensure_one()
+        if not self.is_integration_shopify:
+            raise NotImplementedError
+
+        self.import_sale_channels()
+
+        mappings = self.env['integration.product.product.mapping'].search([
+            ('integration_id', '=', self.id),
+            ('product_id', '!=', False),
+        ])
+
+        for external_template in mappings.external_product_id.external_product_template_id:
+            # A single-variant product is published with the channels of the product
+            if len(external_template.external_product_variant_ids) < 2:
+                continue
+
+            # A job per product: one failing request must not roll back the products already imported
+            job_kwargs = self._job_kwargs_import_variant_publications(external_template.code, external_template.name)
+            external_template.with_context(
+                company_id=self.company_id.id,
+                job_integration_id=self.id,
+                job_integration_job_type='product',
+                job_external_template_id=external_template.id,
+            ).with_delay(**job_kwargs).import_variant_publications()
+
     def import_business_entities(self, remove_existing_records=False):
         """BusinessEntity |=
         Import business entities from Shopify.
@@ -864,29 +976,53 @@ class SaleIntegration(models.Model):
         """
 
         filtered = []
+        # The reasons go to the logs, which support reads, so they are always in English
+        english_self = self.with_context(lang='en_US')
 
         for raw in external_orders_data_list:
             data = raw['data']
 
-            if not self._filter_orders_by_channels(data):
-                continue
-
-            if not self._filter_orders_by_business_entities(data):
+            passed, reason = english_self._verify_order_filters(raw)
+            if not passed:
+                self._log_order_import(
+                    'Order filtered out',
+                    f'order {data.get("name") or data.get("id")} skipped: {reason}')
                 continue
 
             filtered.append(raw)
 
         return filtered
 
-    def _filter_orders_by_channels(self, data: dict):
+    def _verify_order_filters(self, order_data: dict) -> tuple[bool, str]:
         """
-        Check whether an order matches the configured integration channels.
+        Check an order against the sales channel and business entity filters.
+
+        Args:
+            order_data (dict): The order as received from the adapter, Shopify JSON under 'data'.
+
+        Returns:
+            tuple: (passed, reason). The reason says why the order does not pass, empty when it does.
+        """
+        if not self.is_integration_shopify:
+            return super()._verify_order_filters(order_data)
+
+        data = order_data['data']
+
+        passed, reason = self._verify_channel_filter(data)
+        if not passed:
+            return False, reason
+
+        return self._verify_business_entity_filter(data)
+
+    def _verify_channel_filter(self, data: dict) -> tuple[bool, str]:
+        """
+        Check an order against the configured sales channels.
 
         Args:
             data (dict): Raw order data (Shopify JSON under 'data').
 
         Returns:
-            bool: True if the order passes the channel filter, False otherwise.
+            tuple: (passed, reason). The reason says why the order does not pass, empty when it does.
         """
 
         def _extract_channel_id(data: dict):
@@ -895,7 +1031,7 @@ class SaleIntegration(models.Model):
 
         channels = self.integration_channel_ids
         if not channels:
-            return True
+            return True, ''
 
         external_channel_ids = channels.mapped('external_id')
         include_no_channel = any(x.is_no_channel for x in channels)
@@ -904,31 +1040,28 @@ class SaleIntegration(models.Model):
 
         if channel_id:
             if channel_id in external_channel_ids:
-                return True
-            self._log_order_import(
-                'Order filtered out',
-                f'order {data.get("name") or data.get("id")} skipped: its sales channel '
-                f'({channel_id}) is not among the integration channels {external_channel_ids}.')
-            return False
+                return True, ''
+
+            channel = self.env['external.sale.channel'].get_record(self.id, channel_id, raise_error=False)
+
+            return False, _(
+                'its sales channel (%(channel)s) is not selected in the Sales Channels setting (%(selected)s).'
+            ) % {'channel': channel.name or channel_id, 'selected': ', '.join(channels.mapped('name'))}
 
         if include_no_channel:
-            return True
+            return True, ''
 
-        self._log_order_import(
-            'Order filtered out',
-            f'order {data.get("name") or data.get("id")} skipped: it has no sales channel and the '
-            f'"no sales channel" option is not enabled for this integration.')
-        return False
+        return False, _('it has no sales channel, and "No Channel" is not selected in the Sales Channels setting.')
 
-    def _filter_orders_by_business_entities(self, data: dict):
+    def _verify_business_entity_filter(self, data: dict) -> tuple[bool, str]:
         """
-        Check whether an order matches the configured business entities.
+        Check an order against the configured business entities.
 
         Args:
             data (dict): Raw order data (Shopify JSON under 'data').
 
         Returns:
-            bool: True if the order passes the business entity filter, False otherwise.
+            tuple: (passed, reason). The reason says why the order does not pass, empty when it does.
         """
 
         def _extract_entity_id(data: dict):
@@ -937,16 +1070,25 @@ class SaleIntegration(models.Model):
 
         entities = self.integration_business_entity_ids
         if not entities:
-            return True
+            return True, ''
 
-        entity_ids = set(entities.mapped('external_id'))
         entity_id = _extract_entity_id(data)
 
-        if entity_id in entity_ids:
-            return True
+        if entity_id in entities.mapped('external_id'):
+            return True, ''
 
-        self._log_order_import(
-            'Order filtered out',
-            f'order {data.get("name") or data.get("id")} skipped: its business entity ({entity_id}) '
-            f'is not among the integration business entities {sorted(entity_ids)}.')
-        return False
+        selected = ', '.join(sorted(entities.mapped('name')))
+        if not entity_id:
+            return False, _(
+                'it has no business entity, but the Merchant Business Entities setting allows only: %s.'
+            ) % selected
+
+        entity = self.env['external.business.entity'].search([
+            ('integration_id', '=', self.id),
+            ('external_id', '=', entity_id),
+        ], limit=1)
+
+        return False, _(
+            'its business entity (%(entity)s) is not selected in the Merchant Business Entities setting '
+            '(%(selected)s).'
+        ) % {'entity': entity.name or entity_id, 'selected': selected}

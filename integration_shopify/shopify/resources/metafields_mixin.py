@@ -18,4 +18,4 @@ class MetafieldMixin:
         return self.metafields
 
     def _prepare_metafields_body(self):
-        return 'id metafields(first: 50) { nodes { %s } }' % self._tmpl.METAFIELD_BODY
+        return 'id metafields(first: 250) { nodes { %s } }' % self._tmpl.METAFIELD_BODY

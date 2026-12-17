@@ -74,6 +74,9 @@ class IntegrationResLangMapping(models.Model):
         language_mappings = self.search([
             ('integration_id', '=', integration_id),
         ])
+        # A store language without an Odoo language lands in the base field (key False) and overwrites the text
+        # of the mapped language. Skip such rows, unless no language is mapped: then the store text is all there is.
+        language_mappings = language_mappings.filtered('language_id') or language_mappings
 
         language_codes = {x.external_language_id.code: x.language_id.id for x in language_mappings}
 
@@ -89,6 +92,13 @@ class IntegrationResLangMapping(models.Model):
                 result[language_codes[external_language_id]] = translation['value']
 
         return {'language': result}
+
+    @api.model
+    def get_mapped_external_codes(self, integration_id: int) -> list:
+        return self.search([
+            ('language_id', '!=', False),
+            ('integration_id', '=', integration_id),
+        ]).mapped('external_language_id.code')
 
     @api.model
     def has_more_than_one_mapping(self, integration_id: int):

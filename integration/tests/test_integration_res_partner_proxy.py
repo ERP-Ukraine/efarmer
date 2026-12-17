@@ -506,6 +506,75 @@ class TestIntegrationResPartnerProxy(OdooIntegrationInit):
         })
         self.assertTrue(proxy._is_mapping_compatible(contact))
 
+    def test_mapping_compatibility_b2c_rejects_standalone_address(self):
+        """B2C mapping must point to a standalone contact, not an address record."""
+        proxy = self._create_proxy('customer', {
+            'person_name': 'Standalone B2C Customer',
+            'email': 'standalone-b2c@test.com',
+        })
+
+        for partner_type in ('invoice', 'delivery', 'other'):
+            with self.subTest(partner_type=partner_type):
+                mapped_partner = self.env['res.partner'].create({
+                    'name': f'Standalone {partner_type} address',
+                    'email': f'{partner_type}@test.com',
+                    'type': partner_type,
+                    'is_company': False,
+                    'parent_id': False,
+                    'company_id': self.company_id_1.id,
+                })
+
+                self.assertFalse(proxy._is_mapping_compatible(mapped_partner))
+
+    def test_mapping_compatibility_b2c_rejects_company_in_company_only_mode(self):
+        """Company-only mode applies only when the incoming customer has company data."""
+        mapped_company = self.env['res.partner'].create({
+            'name': 'Mapped B2B Company',
+            'is_company': True,
+            'company_id': self.company_id_1.id,
+        })
+        self.integration_no_api_1.write({'skip_individual_contacts': True})
+
+        proxy = self._create_proxy('customer', {
+            'person_name': 'Standalone B2C Customer',
+            'email': 'standalone-b2c@test.com',
+        })
+
+        self.assertFalse(proxy.company_name)
+        self.assertFalse(proxy._is_mapping_compatible(mapped_company))
+
+    def test_company_only_mode_reuses_standalone_b2c_mapping_after_identity_change(self):
+        """External ID must keep a standalone B2C mapping stable in company-only mode."""
+        external_id = 'b2c-stable-mapping'
+        contact = self.env['res.partner'].create({
+            'name': 'Original B2C Name',
+            'email': 'original-b2c@test.com',
+            'is_company': False,
+            'parent_id': False,
+            'company_id': self.company_id_1.id,
+        })
+        mapping = contact.create_mapping(
+            self.integration_no_api_1,
+            external_id,
+            extra_vals={'name': contact.name},
+        )
+        self.integration_no_api_1.write({'skip_individual_contacts': True})
+
+        proxy = self._create_proxy('customer', {
+            'id': external_id,
+            'person_name': 'Changed B2C Name',
+            'email': 'changed-b2c@test.com',
+        })
+
+        partner = proxy.get_or_create_partner()
+        mapping.invalidate_recordset(['partner_id'])
+
+        self.assertEqual(partner, contact)
+        self.assertEqual(mapping.partner_id, contact)
+        self.assertFalse(self.env['res.partner'].search([
+            ('email', '=', 'changed-b2c@test.com'),
+        ]))
+
     def test_mapping_compatibility_rejects_on_company_id_guard(self):
         """mapped_partner.company_id != integration.company_id -> reject (early guard)."""
         contact = self.env['res.partner'].create({
@@ -840,6 +909,78 @@ class TestIntegrationResPartnerProxy(OdooIntegrationInit):
             ('phone', '=', '+44 7911 123456'),
             ('phone_sanitized', '=', '+447911123456'),
         ])
+
+    def test_b2c_search_does_not_reuse_contact_under_company(self):
+        """A B2C customer must not match an older B2B contact with the same identity."""
+        email = 'b2b-then-b2c@test.com'
+        name = 'B2B Then B2C Customer'
+
+        b2b_proxy = self._create_proxy('customer', {
+            'person_name': name,
+            'email': email,
+            'company_name': 'B2B Then B2C Company',
+        })
+        b2b_partner = b2b_proxy.get_or_create_partner()
+
+        self.assertTrue(b2b_partner.parent_id)
+
+        b2c_proxy = self._create_proxy('customer', {
+            'person_name': name,
+            'email': email,
+        })
+        b2c_partner = b2c_proxy.get_or_create_partner()
+
+        self.assertNotEqual(b2c_partner, b2b_partner)
+        self.assertFalse(b2c_partner.is_company)
+        self.assertFalse(b2c_partner.parent_id)
+        self.assertEqual(b2c_partner.email, email)
+
+    def test_b2c_mapping_does_not_change_parent_company_pricelist(self):
+        """Rejecting a B2B mapping prevents a B2C import from updating its parent company."""
+        self.integration_no_api_1.write({
+            'skip_individual_contacts': False,
+            'pricelist_integration': True,
+        })
+        parent_company = self.env['res.partner'].create({
+            'name': 'Pricelist Parent Company',
+            'is_company': True,
+            'company_id': self.company_id_1.id,
+        })
+        mapped_contact = self.env['res.partner'].create({
+            'name': 'Pricelist Mapped Contact',
+            'email': 'pricelist-mapped@test.com',
+            'is_company': False,
+            'parent_id': parent_company.id,
+            'company_id': self.company_id_1.id,
+        })
+        external_id = 'b2c-pricelist-customer'
+        mapped_contact.create_mapping(
+            self.integration_no_api_1,
+            external_id,
+            extra_vals={'name': mapped_contact.name},
+        )
+
+        parent_company = parent_company.with_company(self.company_id_1)
+        original_pricelist = parent_company.property_product_pricelist
+        incoming_pricelist = self.env.ref('integration.pricelist_1')
+
+        proxy = self._create_proxy('customer', {
+            'id': external_id,
+            'person_name': 'New Standalone B2C Customer',
+            'email': 'new-standalone-b2c@test.com',
+            'pricelist_id': '1',
+        })
+        partner = proxy.get_or_create_partner()
+
+        parent_company.invalidate_recordset(['property_product_pricelist'])
+
+        self.assertNotEqual(partner, mapped_contact)
+        self.assertFalse(partner.parent_id)
+        self.assertEqual(
+            partner.with_company(self.company_id_1).property_product_pricelist,
+            incoming_pricelist,
+        )
+        self.assertEqual(parent_company.property_product_pricelist, original_pricelist)
 
     def test_get_or_create_partner_finds_contact_by_sanitized_phone(self):
         """Test finding an existing contact by a differently formatted phone."""

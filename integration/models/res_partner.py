@@ -126,7 +126,7 @@ class ResPartner(models.Model):
                     'unavailable or rate-limited. Please verify it manually. Last error: %s'
                 ) % (vat, vies_error)
         else:
-            is_valid = self.simple_vat_check(vat_country_code, vat_number_split)
+            is_valid = self._check_vat_number(vat_country_code, vat_number_split)
 
         if not is_valid:
             return False, _prepare_error_message()

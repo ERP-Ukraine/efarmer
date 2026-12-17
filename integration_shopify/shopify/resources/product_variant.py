@@ -13,10 +13,38 @@ class ProductVariant(ShopifyResourceRead, ProductMixin, DeleteMixin):
     MUTATION_DELETE = ShopifyResourceRead._tmpl.MUTATION_PRODUCT_VARIANT_DELETE
     PRODUCT_VARIANT_MINIMAL_BODY_WITH_INVENTORY = ShopifyResourceRead._tmpl.PRODUCT_VARIANT_MINIMAL_BODY_WITH_INVENTORY
 
+    MUTATION_PUBLISH = ShopifyResourceRead._tmpl.MUTATION_PUBLISHABLE_PUBLISH
+    MUTATION_UNPUBLISH = ShopifyResourceRead._tmpl.MUTATION_PUBLISHABLE_UNPUBLISH
+
     @property
     def external_id(self):
         self.ensure_one()
         return f'{self.product_id}-{self.id}'
+
+    def update_publications(self, publish_ids: list, unpublish_ids: list) -> None:
+        """
+        Publish the variant on some publications and unpublish it from others.
+
+        :param publish_ids: ids of the publications to publish the variant on
+        :param unpublish_ids: ids of the publications to unpublish the variant from
+        """
+        self.ensure_one()
+
+        publication = self._env.Publication
+
+        for mutation, ids, path in (
+            (self.MUTATION_PUBLISH, publish_ids, 'data.publishablePublish.userErrors'),
+            (self.MUTATION_UNPUBLISH, unpublish_ids, 'data.publishableUnpublish.userErrors'),
+        ):
+            if ids:
+                self.execute(
+                    mutation,
+                    variables={
+                        'id': self.gid,
+                        'input': [{'publicationId': publication.create_gid(x)} for x in ids],
+                    },
+                    user_errors_path=path,
+                )
 
     @property
     def product(self):

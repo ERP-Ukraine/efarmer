@@ -228,8 +228,10 @@ class IntegrationSaleOrderFactory(models.TransientModel):
         # 4. Check difference of total order amount and correct it
         #    !!! This block must be the last !!!
         if integration.use_order_total_difference_correction:
-            if order_data.get('amount_total', False):
-                self._create_line_with_price_difference_product(order, order_data['amount_total'])
+            amount_total = order_data.get('amount_total')
+            # 0 is a real total (a free order), only a missing one skips the correction
+            if amount_total is not None:
+                self._create_line_with_price_difference_product(order, amount_total)
 
     def _map_external_order_fields(self, external_order_data) -> Dict:
         """

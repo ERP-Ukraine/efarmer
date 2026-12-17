@@ -60,31 +60,12 @@ class StockMove(models.Model):
 
         Called when move state changes affect virtual_available (forecasted quantity)
         without a corresponding stock.quant change (e.g., incoming moves confirmed/cancelled).
-        Mirrors template-gathering logic of stock.quant.trigger_export().
         """
         integrations = self.env['sale.integration'].get_integrations('export_inventory')
         integrations = integrations.filtered(
             lambda i: i.synchronise_qty_field == 'virtual_available'
         )
-        if not integrations:
-            return
-
-        templates = self.env['product.template']
-        for product in self.mapped('product_id'):
-            templates |= product.product_tmpl_id
-            templates |= product.get_bom_parent_templates_recursively()
-        templates = templates.filtered(lambda t: t.integration_should_export_inventory)
-
-        if not templates:
-            return
-
-        for template in templates:
-            if template.company_id:
-                relevant = integrations.filtered(lambda i: i.company_id == template.company_id)
-            else:
-                relevant = integrations
-            for integration in relevant:
-                template._export_inventory_on_template(integration.id)
+        self.product_id._trigger_inventory_export(integrations)
 
     @api.model_create_multi
     def create(self, vals_list):

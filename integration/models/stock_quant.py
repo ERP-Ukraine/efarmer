@@ -65,27 +65,5 @@ class StockQuant(models.Model):
         if self.env.context.get('skip_inventory_export'):
             return
 
-        _integrations = self.env['sale.integration'].get_integrations('export_inventory')
-        if not _integrations:
-            return
-
-        templates = self._get_templates_to_export_inventory()
-
-        for template in templates:
-            if template.company_id:
-                integrations = _integrations.filtered(lambda x: x.company_id == template.company_id)
-            else:
-                integrations = _integrations
-
-            for integration in integrations:
-                template._export_inventory_on_template(integration.id)
-
-    def _get_templates_to_export_inventory(self):
-        templates = self.env['product.template']
-
-        for rec in self:
-            product = rec.product_id
-            templates |= product.product_tmpl_id
-            templates |= product.get_bom_parent_templates_recursively()
-
-        return templates.filtered(lambda x: x.integration_should_export_inventory)
+        integrations = self.env['sale.integration'].get_integrations('export_inventory')
+        self.product_id._trigger_inventory_export(integrations)

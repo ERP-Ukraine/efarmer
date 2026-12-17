@@ -10,6 +10,17 @@
                 <group name="other" position="inside">
                     <field name="use_customer_currency" invisible="not is_integration_shopify" widget="boolean_toggle"/>
                 </group>
+                <group name="product_synchronization_settings" position="inside">
+                    <div colspan="2" class="mb-2" invisible="not is_integration_shopify">
+                        <p class="text-muted">
+                            <i class="fa fa-info-circle" title="Information"/>
+                            Import current channels before enabling the Product Variant Sales Channels mapping.
+                            Export removes variants from channels you leave unselected.
+                        </p>
+                        <button name="action_import_variant_sale_channels" string="Import Variant Sales Channels"
+                                type="object" class="btn btn-outline-primary"/>
+                    </div>
+                </group>
                 <group name="advanced_sales_order_settings" position="inside">
                     <field name="available_channel_ids" invisible="1"/> <!-- Required because it is used in the integration_channel_ids domain -->
                     <field name="available_business_entity_ids" invisible="1"/> <!-- Required because it is used in the integration_business_entity_ids domain -->

@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<odoo>
+    <data noupdate="1">
+
+        <record id="periodic_task_check_webhooks" model="integration.periodic.task">
+            <field name="name">Check Webhooks</field>
+            <field name="method_name">_periodic_check_webhooks</field>
+            <field name="integration_type">shopify</field>
+            <field name="interval">60</field>
+        </record>
+
+        <record id="periodic_task_refresh_pending_refunds" model="integration.periodic.task">
+            <field name="name">Refresh Pending Refunds</field>
+            <field name="method_name">_periodic_refresh_pending_refunds</field>
+            <field name="integration_type">shopify</field>
+            <field name="interval">60</field>
+        </record>
+
+    </data>
+</odoo>

@@ -39,6 +39,26 @@
                                statusbar_visible="draft,active"/>
                     </header>
                     <sheet>
+                        <!-- Same counters and actions as the kanban card; nothing to count before the first save -->
+                        <div class="oe_button_box" name="button_box" invisible="not id">
+                            <button name="action_view_all_external_orders_data" type="object"
+                                    class="oe_stat_button" icon="fa-shopping-cart">
+                                <field name="orders_count" widget="statinfo" string="Orders"/>
+                            </button>
+                            <button name="action_view_queued_or_failed_external_orders_data" type="object"
+                                    class="oe_stat_button" icon="fa-hourglass-half">
+                                <field name="queued_or_failed_orders_count" widget="statinfo" string="Unprocessed"/>
+                            </button>
+                            <button name="action_view_products" type="object"
+                                    class="oe_stat_button" icon="fa-cube">
+                                <field name="products_count" widget="statinfo" string="Products"/>
+                            </button>
+                            <button name="action_view_failed_jobs" type="object"
+                                    class="oe_stat_button" icon="fa-exclamation-triangle"
+                                    groups="integration.group_integration_manager">
+                                <field name="failed_jobs_count" widget="statinfo" string="Failed Jobs"/>
+                            </button>
+                        </div>
                         <div class="row mb-3">
                             <div class="col-md-1 o_integration_header_logo d-flex align-items-center justify-content-center">
                                 <img
@@ -76,6 +96,12 @@
                                     src="/integration_baselinker/static/description/icon.png"
                                     alt="Connector Logo"
                                     invisible="type_api != 'baselinker'"
+                                />
+                                <img
+                                    class="w-100"
+                                    src="/integration_opencart/static/description/icon.png"
+                                    alt="Connector Logo"
+                                    invisible="type_api != 'opencart'"
                                 />
                             </div>
                             <div class="col-md-11 d-flex flex-column justify-content-center">

@@ -12,5 +12,14 @@
             <field name="state">code</field>
         </record>
 
+        <record id="ir_cron_integration_periodic_tasks" model="ir.cron">
+            <field name="name">[E-Commerce Integration] Periodic Tasks</field>
+            <field name="interval_number">15</field>
+            <field name="interval_type">minutes</field>
+            <field name="model_id" ref="model_integration_periodic_task"/>
+            <field name="code">model._cron_run_due_tasks()</field>
+            <field name="state">code</field>
+        </record>
+
     </data>
 </odoo>

@@ -85,8 +85,13 @@ class GraphQLClient:
         if self._debug:
             self.headers[_COST_DEBUG_HEADER] = '1'
 
-        self.admin_url = f'https://admin.shopify.com/store/{self.url.replace(".myshopify.com", "")}'
-        self.api_point = f'https://{self.url}/admin/api/{self.version}/graphql.json'
+        # An integration without the store URL is still built (new records, test data); it fails on the first request.
+        self.admin_url = ''
+        self.api_point = ''
+
+        if self.url:
+            self.admin_url = f'https://admin.shopify.com/store/{self.url.replace(".myshopify.com", "")}'
+            self.api_point = f'https://{self.url}/admin/api/{self.version}/graphql.json'
 
     def __repr__(self):
         return f'{self.__class__.__name__} [{self.api_point}]'
@@ -95,6 +100,9 @@ class GraphQLClient:
 
     @catch_exception
     def execute(self, query: str, variables: dict = None, user_errors_path=''):
+        if not self.url:
+            raise ShopifyApiError('The Shopify store URL is not set in the integration settings.')
+
         # Prepare payload
         payload = {'query': query}
 

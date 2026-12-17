@@ -1,12 +1,16 @@
 # See LICENSE file for full copyright and licensing details.
 
 import logging
+from collections import defaultdict
 
 from odoo import fields, models, api, _
-from odoo.tools import float_is_zero
+from odoo.tools import float_is_zero, float_round
+from odoo.tools.misc import clean_context
 
 
 _logger = logging.getLogger(__name__)
+
+INVENTORY_EXPORT_PRECOMMIT_KEY = 'integration.export_inventory'
 
 
 class ProductProduct(models.Model):
@@ -251,7 +255,7 @@ class ProductProduct(models.Model):
 
         boms = self.env['mrp.bom'].search([
             ('bom_line_ids.product_id', 'in', self.ids),
-            ('type', 'in', ['phantom', 'normal']),
+            ('type', 'in', ['phantom', 'normal', 'subcontract']),
         ])
 
         if not boms:
@@ -262,6 +266,87 @@ class ProductProduct(models.Model):
         recursive_templates = child_variants.get_bom_parent_templates_recursively(visited_variants)
 
         return parent_templates + recursive_templates
+
+    def _get_bom_parent_variants(self, include_manufacture_boms=False):
+        """
+        Find the variants whose stock is computed from these variants through their BoMs, at any depth.
+        A variant with several BoMs counts when any of them uses these variants, whichever one Odoo picks.
+
+        :param include_manufacture_boms: bool, also follow "Manufacture" and "Subcontracting" BoMs, not only kits
+        :return: `product.product` recordset, without the variants of `self`
+        """
+        bom_types = ['phantom', 'normal', 'subcontract'] if include_manufacture_boms else ['phantom']
+        parents = self.browse()
+        components = self
+
+        # One search per BoM level, going up: it finds only the lines that use the variants found at the level
+        # below. A variant already found is not searched again, so a BoM cycle cannot loop.
+        while components:
+            lines = self.env['mrp.bom.line'].search([
+                ('product_id', 'in', components.ids),
+                ('bom_id.type', 'in', bom_types),
+                ('bom_id.active', '=', True),
+            ])
+
+            found_ids = set()
+            for line in lines:
+                bom = line.bom_id
+                for variant in bom.product_id or bom.product_tmpl_id.product_variant_ids:
+                    if not line._skip_bom_line(variant):
+                        found_ids.add(variant.id)
+
+            components = self.browse(found_ids) - parents - self
+            parents |= components
+
+        return parents
+
+    def _trigger_inventory_export(self, integrations):
+        """
+        Queue a stock export of these variants and of the kits built from them.
+
+        :param integrations: `sale.integration` recordset, the stores to export to
+        """
+        if not (self and integrations):
+            return
+
+        # The export waits for the end of the transaction: one delivery writes each quant several times,
+        # and every write would otherwise export the same variants again.
+        precommit = self.env.cr.precommit
+        if INVENTORY_EXPORT_PRECOMMIT_KEY not in precommit.data:
+            precommit.data[INVENTORY_EXPORT_PRECOMMIT_KEY] = defaultdict(set)
+            precommit.add(self.browse()._export_triggered_inventory)
+
+        variant_ids_by_integration = precommit.data[INVENTORY_EXPORT_PRECOMMIT_KEY]
+        for integration in integrations:
+            variant_ids_by_integration[integration.id].update(self.ids)
+
+    def _export_triggered_inventory(self):
+        """Create the stock export jobs for the variants collected by `_trigger_inventory_export`."""
+        variant_ids_by_integration = self.env.cr.precommit.data.pop(INVENTORY_EXPORT_PRECOMMIT_KEY, {})
+
+        # The variants come from all the changes of the transaction, made by different users and contexts.
+        # The env of the first change must not decide which BoMs and variants are found.
+        self = self.sudo().with_context(clean_context(self.env.context), active_test=True)
+
+        for integration_id, variant_ids in variant_ids_by_integration.items():
+            integration = self.env['sale.integration'].browse(integration_id)
+            include_manufacture_boms = integration.update_stock_for_manufacture_boms
+            variants = self.browse(variant_ids).exists()
+            variants |= variants._get_bom_parent_variants(include_manufacture_boms)
+            # A variant that is not in the store yet has no stock there to update
+            variants = variants.filtered(lambda x: x.to_external_record(integration, raise_error=False))
+
+            for template in variants.product_tmpl_id:
+                if not template.integration_should_export_inventory:
+                    continue
+                # A consumable that is not a kit has stock only for a store that computes it from its components
+                is_kit = 'phantom' in template.bom_ids.mapped('type')
+                if not (template.is_consumable_storable or is_kit or include_manufacture_boms):
+                    continue
+                if template.company_id and template.company_id != integration.company_id:
+                    continue
+
+                template._export_inventory_on_template(integration.id, variants & template.product_variant_ids)
 
     @api.depends('product_template_attribute_value_ids.price_extra', 'variant_extra_price')
     def _compute_product_price_extra(self):
@@ -391,6 +476,46 @@ class ProductProduct(models.Model):
         """TODO: drop it after 1.17.0 release"""
         return {}
 
+    def _get_producible_bom(self):
+        """
+        Find the BoM that makes this product in the current company: Manufacture first, then Subcontracting.
+
+        :return: mrp.bom record, empty if there is none.
+        """
+        self.ensure_one()
+        Bom = self.env['mrp.bom']
+
+        # 'subcontract' exists only with mrp_subcontracting; without it the search finds nothing.
+        for bom_type in ('normal', 'subcontract'):
+            bom = Bom._bom_find(self, company_id=self.env.company.id, bom_type=bom_type)[self]
+            if bom:
+                return bom
+
+        return Bom
+
+    def _get_bom_component_qty(self, bom):
+        """
+        Sum what one batch of the BoM needs of each component, in the component UoM.
+
+        A component can be on several lines (or also inside a kit of the BoM); checked line by line, each line would
+        use all of its stock. Example: lines "Screw 5 Units" and "Screw 1 Dozen" give {Screw: 17.0}, so 60 screws
+        make 3 batches; line by line it was min(60 / 5, 60 / 12) = 5.
+
+        :param bom: mrp.bom record that makes this product.
+        :return: dict {product.product: quantity in the component UoM}.
+        """
+        self.ensure_one()
+        __, bom_line_data = bom.explode(self, 1.0)
+        component_qty = defaultdict(float)
+
+        for bom_line, line_data in bom_line_data:
+            component = bom_line.product_id
+            component_qty[component] += bom_line.product_uom_id._compute_quantity(
+                line_data['qty'], component.uom_id, round=False,
+            )
+
+        return component_qty
+
     def _compute_qty_producible(self, qty_field, visited_products=None, depth=0):
         """
         Compute the maximum quantity of the product that can be manufactured based on available stock.
@@ -413,10 +538,6 @@ class ProductProduct(models.Model):
         company = self.env.company
         context = {'location': loc_id, 'company_id': company.id}
 
-        # Read current available qty for the product in the chosen context.
-        product_with_context = self.with_context(**context)
-        available_qty = getattr(product_with_context, qty_field, 0.0)
-
         product_id = self.id
         product_name = self.display_name
 
@@ -428,27 +549,19 @@ class ProductProduct(models.Model):
         visited_products.add(product_id)
 
         try:
-            # Find manufacture BoM with active_test=False to include company-specific BOMs
-            # The environment already has the company context, so explicit company_id is redundant but harmless.
-            # It's better to rely on the env context set by the caller.
-            bom = self.env['mrp.bom'].with_context(location=loc_id)._bom_find(
-                products=self,
-                company_id=company.id,
-                bom_type='normal'
-            ).get(self)
+            # Callers add the product's own stock: without a BoM nothing more can be made.
+            bom = self._get_producible_bom()
             if not bom:
-                return available_qty
+                return 0
 
             # Since we use self, BOM needs to be in the same company context.
             bom = bom.with_company(company)
             min_possible_qty = None
 
-            __, bom_line_data = bom.explode(self.with_company(company), 1.0)
+            component_qty = self.with_company(company)._get_bom_component_qty(bom)
 
-            for bom_line, line_data in bom_line_data:
-                component = bom_line.product_id
+            for component, required_component_qty in component_qty.items():
                 component_uom = component.uom_id
-                required_component_qty = float(line_data.get('qty', 0.0) or 0.0)
 
                 # Apply context for component based on selected qty_field
                 component = component.with_context(**context)
@@ -477,14 +590,11 @@ class ProductProduct(models.Model):
                     min_possible_qty = 0
                     break
 
-                # If the UoM of the component is different from the product's UoM, convert the quantity
-                if bom_line.product_uom_id != component.uom_id:
-                    available_component_qty = component.uom_id._compute_quantity(
-                        available_component_qty, bom_line.product_uom_id
-                    )
-
-                # Calculate how many batches we can make from this component
-                possible_bom_batches = available_component_qty // required_component_qty
+                # Both quantities are in the component UoM: _get_bom_component_qty() converted the BoM lines.
+                # float_round, not //: a converted quantity can be a fraction, and 1.0 // 0.1 is 9.0 in Python.
+                possible_bom_batches = float_round(
+                    available_component_qty / required_component_qty, precision_digits=0, rounding_method='DOWN',
+                )
 
                 if min_possible_qty is None:
                     min_possible_qty = possible_bom_batches

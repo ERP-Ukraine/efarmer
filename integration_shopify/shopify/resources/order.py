@@ -1,5 +1,6 @@
 # See LICENSE file for full copyright and licensing details.
 
+from collections import defaultdict
 from types import SimpleNamespace
 
 from .base import ShopifyResourceUpdate
@@ -91,6 +92,9 @@ class OrderParseMixin:
     def parse_lines(self):
         self.ensure_one()
 
+        if self.is_cancelled:
+            return self._parse_cancelled_lines()
+
         # 1. Reset the quantity to the original value
         for line in self.order_line_items:
             line.drop_key('current_quantity_tmp')
@@ -128,6 +132,42 @@ class OrderParseMixin:
 
         return result
 
+    def _parse_cancelled_lines(self):
+        """
+        Parse the lines of an order cancelled in Shopify with their original quantities.
+
+        Cancelling drops every line to currentQuantity 0 and leaves the fulfillment orders
+        closed or cancelled with zero quantities, so the location grouping above finds nothing.
+        The order is still created in Odoo with its original lines and cancelled right after,
+        so it keeps its lines and totals for history and reports.
+
+        :return: list of parsed line dicts, one per line item with a positive quantity
+        """
+        self.ensure_one()
+
+        locations_by_line = defaultdict(set)
+        for f_order in self.fulfillment_orders:
+            location = f_order.location
+            if not location.id:
+                continue
+            for item in f_order.line_items:
+                locations_by_line[item.sale_line_item.id_str].add(location.id_str)
+
+        result = []
+        for order_line in self.order_line_items:
+            quantity = order_line.original_quantity
+            if quantity <= 0:
+                continue
+
+            data = order_line.parse(quantity)
+            # Closed fulfillment orders keep no quantities, so a line split between locations gets none of them
+            locations = locations_by_line[order_line.id_str]
+            data['external_location_id'] = next(iter(locations)) if len(locations) == 1 else False
+
+            result.append(data)
+
+        return result
+
     def parse_payment_gateway_names(self) -> list:
         self.ensure_one()
 
@@ -146,8 +186,8 @@ class OrderParseMixin:
         # quantities (see the equivalent branch above). The header total must follow: pick
         # totalPriceSet (pre-refund) rather than currentTotalPriceSet (post-refund), otherwise
         # the framework's total-amount-difference check rejects every partially or fully
-        # refunded order at import.
-        if self.props.enable_returns_refunds_sync:
+        # refunded order at import. A cancelled order is parsed with its original lines too.
+        if self.props.enable_returns_refunds_sync or self.is_cancelled:
             money_bag = self.total_price_set
         else:
             money_bag = self.current_total_price_set
@@ -390,52 +430,90 @@ class OrderParseMixin:
 
     def parse_customer_data(self):
         self.ensure_one()
+
         customer = self.customer
+        billing = self.billing_address
+        shipping = self.shipping_address
 
         if customer:
-            billing = self.billing_address
-
-            if billing:
-                billing_data_ = billing.to_odoo_format()
-            else:
-                billing_data_ = customer.parse_default_address()
+            billing_data = billing.to_odoo_format() if billing else {}
 
             if self.billing_matches_shipping:
-                shipping_data_ = billing_data_
+                shipping_data = billing_data
             else:
-                shipping = self.shipping_address
-
-                if shipping:
-                    shipping_data_ = shipping.to_odoo_format()
-                else:
-                    shipping_data_ = customer.parse_default_address()
-
-            vat_number_field_name = self.props.vat_number_additional_field_name
-            personal_id_field_name = self.props.personal_id_additional_field_name
-
-            if billing_data_:
-                if vat_number_field_name:
-                    billing_data_['company_reg_number'] = self.custom_attributes.get(vat_number_field_name, '')
-                if personal_id_field_name:
-                    billing_data_['person_id_number'] = self.custom_attributes.get(personal_id_field_name, '')
-
-            if shipping_data_ and not self.billing_matches_shipping:
-                if vat_number_field_name:
-                    shipping_data_['company_reg_number'] = self.custom_attributes.get(vat_number_field_name, '')
-                if personal_id_field_name:
-                    shipping_data_['person_id_number'] = self.custom_attributes.get(personal_id_field_name, '')
+                shipping_data = shipping.to_odoo_format() if shipping else {}
 
             customer_data = customer.to_odoo_format()
-            billing_data = customer._update_with_defaults(billing_data_, type='invoice')
-            shipping_data = customer._update_with_defaults(shipping_data_)
+
+            if billing_data:
+                billing_data = customer._update_with_defaults(billing_data, type='invoice')
+
+            if shipping_data:
+                shipping_data = customer._update_with_defaults(shipping_data)
         else:
-            customer_data = billing_data = shipping_data = {}
+            # Guest checkout: the order carries the contact details, the address does not.
+            billing_data = billing.to_odoo_format() if billing else {}
+            shipping_data = shipping.to_odoo_format() if shipping else {}
+
+            customer_data = self._parse_guest_customer(billing_data, shipping_data)
+
+            for address_data in (billing_data, shipping_data):
+                self._fill_guest_address(address_data)
+
+        self._apply_identification_fields(billing_data)
+        self._apply_identification_fields(shipping_data)
 
         return {
             'customer': customer_data,
             'billing': billing_data,
             'shipping': shipping_data,
         }
+
+    def _parse_guest_customer(self, billing_data, shipping_data):
+        """Build the contact of a guest order from the order and its addresses.
+
+        The order carries the contact details; the address carries the name and phone.
+        """
+        email = self['email'] or ''
+        customer_data = {
+            'email': email,
+            'phone': self['phone'] or '',
+            'person_name': billing_data.get('person_name') or shipping_data.get('person_name') or email,
+            'customer_locale': self['customerLocale'] or '',
+        }
+
+        return {key: value for key, value in customer_data.items() if value}
+
+    def _fill_guest_address(self, address_data):
+        """Drop the address id and fill the guest address with the order's contact details.
+
+        An order address id is not a customer id: the partner factory would store it as
+        the external customer id when the address is used to create a guest contact.
+        """
+        if not address_data:
+            return
+
+        address_data.pop('id', None)
+
+        if not address_data.get('email'):
+            address_data['email'] = self['email'] or ''
+        if not address_data.get('phone'):
+            address_data['phone'] = self['phone'] or ''
+        address_data['customer_locale'] = self['customerLocale'] or ''
+
+    def _apply_identification_fields(self, address_data):
+        """Attach the order's VAT and personal ID to an order address."""
+        if not address_data:
+            return
+
+        vat_number_field_name = self.props.vat_number_additional_field_name
+        personal_id_field_name = self.props.personal_id_additional_field_name
+        attributes = self.custom_attributes
+
+        if vat_number_field_name:
+            address_data['company_reg_number'] = attributes.get(vat_number_field_name, '')
+        if personal_id_field_name:
+            address_data['person_id_number'] = attributes.get(personal_id_field_name, '')
 
 
 class Order(ShopifyResourceUpdate, MetafieldMixin, OrderParseMixin):
@@ -518,7 +596,14 @@ class Order(ShopifyResourceUpdate, MetafieldMixin, OrderParseMixin):
         if not status:
             return self._env.OrderDisplayFulfillmentStatus('UNFULFILLED')
 
-        return self._env.OrderDisplayFulfillmentStatus(status)
+        status = self._env.OrderDisplayFulfillmentStatus(status)
+
+        # API 2026-10 reports "not required" where earlier versions reported UNFULFILLED.
+        # The importable statuses setting and the stored order states only know the old value.
+        if status.is_fulfillment_not_required:
+            return self._env.OrderDisplayFulfillmentStatus.unfulfilled
+
+        return status
 
     @property
     def financial_status(self):
@@ -641,15 +726,17 @@ class Order(ShopifyResourceUpdate, MetafieldMixin, OrderParseMixin):
         if not fulfillment_orders:
             return default_delivery_method
 
-        # Parse available delivery methods.
-        delivery_methods = [x.delivery_method for x in fulfillment_orders]
+        # A fulfillment order for a non-shippable item (e.g. a deposit) has no delivery method.
+        delivery_methods = [x.delivery_method for x in fulfillment_orders if x.delivery_method]
+
+        if not delivery_methods:
+            return default_delivery_method
 
         # Sort delivery methods by validity (it means the valid ones are first).
         delivery_methods.sort(key=lambda x: x.is_valid, reverse=True)
 
-        # If the delivery_methods variable is an empty or all the delivery methods are Falsy or invalid,
-        # return the default delivery method.
-        if all(not x for x in delivery_methods) or all(not x.is_valid for x in delivery_methods):
+        # If all the delivery methods are invalid, return the default delivery method.
+        if all(not x.is_valid for x in delivery_methods):
             return default_delivery_method
 
         # If there is only one delivery method, return it.

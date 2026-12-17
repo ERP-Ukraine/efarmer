@@ -5,7 +5,7 @@ from collections import defaultdict
 
 import requests
 
-from odoo import models, fields
+from odoo import api, models, fields
 
 
 _logger = logging.getLogger(__name__)
@@ -38,6 +38,23 @@ class ProductTemplate(models.Model):
         string='Sales Channels',
         help='The sale channels in the external E-Commerce Store where the product is available.',
     )
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        templates = super().create(vals_list)
+        for template, vals in zip(templates, vals_list):
+            if not vals.get('shopify_sale_channel_ids') or vals.get('product_variant_ids'):
+                continue
+
+            # Attribute lines can generate variants before the template's channels have been written.
+            channels = template.shopify_sale_channel_ids.filtered(lambda channel: not channel.is_no_channel)
+            if channels:
+                variants = template.product_variant_ids.filtered(
+                    lambda variant: not variant.shopify_variant_sale_channel_ids
+                )
+                variants.with_context(skip_product_export=True).shopify_variant_sale_channel_ids = channels
+
+        return templates
 
     def to_export_format(self, integration: 'models.Model'):
         result = super().to_export_format(integration)

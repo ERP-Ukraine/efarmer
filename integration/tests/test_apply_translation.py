@@ -1,5 +1,7 @@
 # See LICENSE file for full copyright and licensing details.
 
+from unittest.mock import patch
+
 from odoo.exceptions import UserError
 from odoo.tests import tagged
 
@@ -345,3 +347,82 @@ class TestTranslations(OdooIntegrationInit):
         # The hard accessor still raises in the same state - this is what used to crash the wizard.
         with self.assertRaises(UserError):
             integration.get_integration_lang_code()
+
+    def test_export_sends_only_own_translations_when_the_connector_asks(self):
+        integration = self.integration_no_api_1
+        LangMapping = self.env['integration.res.lang.mapping']
+        LangMapping.search([('integration_id', '=', integration.id)]).unlink()
+        for code, language in (
+            ('en', self.lang_en), ('pl', self.lang_pl), ('de', self.lang_de), ('it', self.lang_it), ('xx', False),
+        ):
+            LangMapping.create({
+                'integration_id': integration.id,
+                'language_id': language and language.id,
+                'external_language_id': self.env['integration.res.lang.external'].create({
+                    'name': code,
+                    'integration_id': integration.id,
+                    'code': code,
+                }).id,
+            })
+
+        template = self.env['product.template'].create({
+            'name': 'T-Shirt',
+            'default_code': 'TS',
+            'website_description': '<p>Soft cotton</p>',
+        })
+        template.with_context(lang=PL_CODE_FULL).name = 'Koszulka'
+        template.with_context(lang=IT_CODE_FULL).name = 'T-Shirt'  # a real translation, equal to the English text
+        template.flush_recordset()
+        # Odoo keeps a translation that waits for a review under the code with `_`
+        self.env.cr.execute(
+            """UPDATE product_template SET name = name || '{"_de_DE": "T-Shirt?"}' WHERE id = %s""", (template.id,),
+        )
+        self.env.invalidate_all()
+
+        def _export(record, field_name, main_lang='en'):
+            with patch.object(type(integration), 'get_adapter_lang_code', return_value=main_lang):
+                return integration.build_external_language_translations(record, field_name)['language']
+
+        # PrestaShop and others: a value for every store language
+        every_language = {'en': 'T-Shirt', 'pl': 'Koszulka', 'de': 'T-Shirt', 'it': 'T-Shirt', 'xx': 'T-Shirt'}
+        self.assertEqual(_export(template, 'name'), every_language)
+
+        own_only = {'en': 'T-Shirt', 'pl': 'Koszulka', 'it': 'T-Shirt'}
+        with patch.object(type(integration), '_send_own_translations_only', return_value=True):
+            self.assertEqual(_export(template, 'name'), own_only)
+            # The name of a variant is stored on its template
+            self.assertEqual(_export(template.product_variant_id, 'name'), own_only)
+            # The store language always has a value
+            self.assertEqual(_export(template, 'name', main_lang='de'), {**own_only, 'de': 'T-Shirt'})
+            # One value for all languages
+            self.assertEqual(_export(template, 'default_code'), dict.fromkeys(('en', 'pl', 'de', 'it'), 'TS'))
+
+            # An emptied translation would wipe the text in the store
+            template.with_context(lang=PL_CODE_FULL).name = ''
+            self.assertNotIn('pl', _export(template, 'name'))
+            template.with_context(lang=PL_CODE_FULL).website_description = '<p><br></p>'
+            self.assertNotIn('pl', _export(template, 'website_description'))
+
+    def test_convert_external_translations_skips_unmapped_language(self):
+        """A store language without an Odoo language must not overwrite the text of the mapped one."""
+        integration = self.integration_no_api_1
+        LangMapping = self.env['integration.res.lang.mapping']
+        spanish = self.env['integration.res.lang.external'].create({
+            'name': 'Spanish',
+            'integration_id': integration.id,
+            'code': '2',
+            'external_reference': 'es_es',
+        })
+        LangMapping.create({'integration_id': integration.id, 'external_language_id': spanish.id})
+        value = {'language': [
+            {'attrs': {'id': '1'}, 'value': 'T-Shirt'},
+            {'attrs': {'id': '2'}, 'value': 'Camiseta'},
+        ]}
+
+        result = LangMapping.convert_external_translations(integration.id, value)
+        self.assertEqual(result, {'language': {self.env.ref('base.lang_en_GB').id: 'T-Shirt'}})
+
+        # No language mapped at all (a store whose language is not active in Odoo): the store text is kept
+        LangMapping.search([('integration_id', '=', integration.id)]).language_id = False
+        result = LangMapping.convert_external_translations(integration.id, value)
+        self.assertEqual(set(result['language']), {False})

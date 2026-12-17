@@ -12,6 +12,10 @@ from odoo.exceptions import ValidationError
 
 
 INT_PATTERN = re.compile(r'\d+')
+# A store ID is the subdomain of <id>.myshopify.com, so it follows DNS label rules
+SHOP_ID_PATTERN = re.compile(r'^[a-z0-9][a-z0-9-]*$')
+SHOPIFY_ADMIN_HOST = 'admin.shopify.com'
+MYSHOPIFY_DOMAIN_SUFFIX = '.myshopify.com'
 SHOP_DOMAIN_PATTERN = re.compile(r'[a-z0-9][a-z0-9\-]*\.myshopify\.com')
 
 # TODO: placeholder — the support article has not been published yet.
@@ -156,6 +160,40 @@ def prepare_shopify_url(url):  # Based on python-shopify lib
         return None
 
     return f'{shop}.myshopify.com'
+
+
+def parse_shopify_shop_id(value: str) -> Union[str, None]:
+    """
+    Extract the store ID from what users paste into the Shop ID field.
+
+    Accepts the bare ID, the admin URL (admin.shopify.com/store/<id>/...) and the <id>.myshopify.com
+    domain, each with or without scheme and path. A custom domain is not resolved: finding its store
+    would need a network request.
+
+    :param value: raw user input
+    :return: lowercase store ID, or None when the input names no store
+    """
+    if not value or not value.strip():
+        return None
+
+    value = value.strip().lower().rstrip('/')
+    parsed = urlparse(value if '://' in value else f'https://{value}')
+    host = parsed.hostname or ''
+    shop_id = None
+
+    if host == SHOPIFY_ADMIN_HOST:
+        parts = [x for x in parsed.path.split('/') if x]
+        if len(parts) >= 2 and parts[0] == 'store':
+            shop_id = parts[1]
+    elif host.endswith(MYSHOPIFY_DOMAIN_SUFFIX):
+        shop_id = host[:-len(MYSHOPIFY_DOMAIN_SUFFIX)]
+    elif '.' not in value and '/' not in value:
+        shop_id = value
+
+    if shop_id and SHOP_ID_PATTERN.match(shop_id):
+        return shop_id
+
+    return None
 
 
 def utc_now() -> datetime:

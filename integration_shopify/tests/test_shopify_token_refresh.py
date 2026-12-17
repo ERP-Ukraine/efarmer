@@ -11,8 +11,9 @@ from odoo.tests import tagged
 from odoo.tools import DEFAULT_SERVER_DATETIME_FORMAT, file_open, mute_logger
 
 from .init_integration_shopify import IntegrationShopifyBase
-from ..models import sale_integration
+from ..models import sale_integration, shopify_oauth_mixin
 from ..tools import utc_now
+from ..wizard import integration_auth_shopify
 
 
 REFRESHED = {
@@ -166,6 +167,20 @@ class TestShopifyTokenRefresh(IntegrationShopifyBase):
 
         self.assertEqual(self.integration.get_settings_value('key'), 'shpua_old_access')
 
+    def test_connection_test_renews_the_token_and_keeps_it(self):
+        # The cron is off in a neutralized copy; the wizard holds the token it was opened with
+        self.integration.set_settings_value('use_oauth', 'True')
+        wizard = self.integration.create_auth_wizard()
+
+        with self._post() as post, mock_patch.object(integration_auth_shopify, 'ShopifyGraphQL') as gql:
+            gql.return_value.Shop.myshopifyDomain = 'test-store.myshopify.com'
+            wizard.test_connection()
+
+        self.assertFalse(wizard.error_message)
+        post.assert_called_once()
+        self.assertEqual(gql.call_args.args[1], 'shpua_new_access')
+        self.assertEqual(self.integration.get_settings_value('key'), 'shpua_new_access')
+
     def test_cron_refreshes_only_integrations_that_need_it(self):
         fresh = self.integration.copy({'name': 'Shopify with a fresh token'})
         legacy = self.integration.copy({'name': 'Shopify with a token that never expires'})
@@ -193,7 +208,7 @@ class TestShopifyTokenRefresh(IntegrationShopifyBase):
         self._set_expiry(minutes=5, integration=other)
 
         # Records come back in id order: the test integration first, the copy second
-        with mute_logger(sale_integration.__name__), \
+        with mute_logger(shopify_oauth_mixin.__name__), \
                 mock_patch.object(requests, 'post', side_effect=[
                     self._response(401, {'error': 'invalid_grant'}), self._response(200, REFRESHED),
                 ]):

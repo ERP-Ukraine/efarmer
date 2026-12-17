@@ -1,0 +1,253 @@
+{
+  "data": {
+    "order": {
+      "id": "gid://shopify/Order/10901396980004",
+      "name": "#1237",
+      "sourceName": "302096056321",
+      "email": "customer@example.com",
+      "phone": null,
+      "confirmed": true,
+      "cancelReason": "CUSTOMER",
+      "cancelledAt": "2026-09-12T18:52:40Z",
+      "closedAt": "2026-09-12T18:52:39Z",
+      "createdAt": "2026-09-12T18:52:18Z",
+      "updatedAt": "2026-09-12T18:52:40Z",
+      "processedAt": "2026-09-12T18:52:18Z",
+      "displayFulfillmentStatus": "UNFULFILLED",
+      "displayFinancialStatus": "REFUNDED",
+      "customerLocale": null,
+      "taxesIncluded": false,
+      "taxExempt": false,
+      "totalWeight": "2000",
+      "confirmationNumber": "8IKAULTMG",
+      "discountCode": null,
+      "discountCodes": [],
+      "currencyCode": "PLN",
+      "presentmentCurrencyCode": "PLN",
+      "requiresShipping": false,
+      "tags": [],
+      "note": "",
+      "fullyPaid": true,
+      "fulfillable": false,
+      "canMarkAsPaid": false,
+      "paymentGatewayNames": [
+        "manual"
+      ],
+      "billingAddressMatchesShippingAddress": false,
+      "poNumber": null,
+      "publication": null,
+      "risk": {
+        "assessments": [
+          {
+            "facts": [
+              {
+                "description": "Card Verification Value (CVV) isn't available",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "Billing address or credit card's address wasn't available",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "Billing address ZIP or postal code isn't available to match with credit card's registered address",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "A payment method other than a credit card was used",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "Location of IP address used to place the order isn't available",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "Distance between shipping address and location of IP address isn't available",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "The billing country or the country of the IP used to place the order isn't available",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "Can't determine if a high risk internet connection was used because the IP address isn't available",
+                "sentiment": "NEUTRAL"
+              },
+              {
+                "description": "There was 1 payment attempt",
+                "sentiment": "POSITIVE"
+              }
+            ],
+            "riskLevel": "NONE"
+          }
+        ],
+        "recommendation": "NONE"
+      },
+      "fulfillments": [],
+      "fulfillmentOrders": [
+        {
+          "id": "gid://shopify/FulfillmentOrder/11678756241700",
+          "status": "CLOSED",
+          "orderId": "gid://shopify/Order/10901396980004",
+          "fulfillAt": "2026-09-12T18:00:00Z",
+          "fulfillBy": null,
+          "updatedAt": "2026-09-12T18:52:39Z",
+          "lineItems": [
+            {
+              "id": "gid://shopify/FulfillmentOrderLineItem/33192561377572",
+              "totalQuantity": 0,
+              "remainingQuantity": 0,
+              "sku": "test2_s3_13com",
+              "lineItem": {
+                "id": "gid://shopify/LineItem/33150645960996"
+              }
+            }
+          ],
+          "deliveryMethod": {
+            "id": "gid://shopify/DeliveryMethod/6023722729764",
+            "presentedName": "Shipping",
+            "methodType": "NONE",
+            "serviceCode": "custom"
+          },
+          "assignedLocation": {
+            "location": {
+              "id": "gid://shopify/Location/80295690532"
+            }
+          }
+        }
+      ],
+      "currentTotalPriceSet": {
+        "presentmentMoney": {
+          "amount": "0.0",
+          "currencyCode": "PLN"
+        },
+        "shopMoney": {
+          "amount": "0.0",
+          "currencyCode": "PLN"
+        }
+      },
+      "dutiesIncluded": false,
+      "totalPriceSet": {
+        "presentmentMoney": {
+          "amount": "15.0",
+          "currencyCode": "PLN"
+        },
+        "shopMoney": {
+          "amount": "15.0",
+          "currencyCode": "PLN"
+        }
+      },
+      "customer": {
+        "id": "gid://shopify/Customer/24024273289508",
+        "firstName": null,
+        "lastName": null,
+        "displayName": "customer@example.com",
+        "locale": "en",
+        "state": "DISABLED",
+        "taxExempt": false,
+        "defaultEmailAddress": {
+          "emailAddress": "customer@example.com"
+        },
+        "defaultPhoneNumber": null,
+        "addressesV2": [],
+        "defaultAddress": null,
+        "metafields": []
+      },
+      "lineItems": [
+        {
+          "id": "gid://shopify/LineItem/33150645960996",
+          "name": "s3_pro1 - metal",
+          "quantity": 1,
+          "isGiftCard": false,
+          "currentQuantity": 0,
+          "taxable": true,
+          "sku": "test2_s3_13com",
+          "taxLines": [],
+          "product": {
+            "id": "gid://shopify/Product/7994572898596"
+          },
+          "variant": {
+            "id": "gid://shopify/ProductVariant/43765526364452",
+            "sku": "test2_s3_13com",
+            "title": "metal",
+            "product": {
+              "id": "gid://shopify/Product/7994572898596"
+            }
+          },
+          "originalUnitPriceSet": {
+            "presentmentMoney": {
+              "amount": "15.0",
+              "currencyCode": "PLN"
+            },
+            "shopMoney": {
+              "amount": "15.0",
+              "currencyCode": "PLN"
+            }
+          },
+          "discountAllocations": [],
+          "duties": []
+        }
+      ],
+      "billingAddress": null,
+      "shippingAddress": null,
+      "shippingLine": null,
+      "transactions": [
+        {
+          "id": "gid://shopify/OrderTransaction/12177423532324",
+          "order": {
+            "id": "gid://shopify/Order/10901396980004"
+          },
+          "paymentId": "#1237.1",
+          "kind": "SALE",
+          "status": "SUCCESS",
+          "gateway": "manual",
+          "formattedGateway": "Manual",
+          "amountSet": {
+            "presentmentMoney": {
+              "amount": "15.0",
+              "currencyCode": "PLN"
+            },
+            "shopMoney": {
+              "amount": "15.0",
+              "currencyCode": "PLN"
+            }
+          },
+          "parentTransaction": null,
+          "processedAt": "2026-09-12T18:52:18Z"
+        },
+        {
+          "id": "gid://shopify/OrderTransaction/12177424449828",
+          "order": {
+            "id": "gid://shopify/Order/10901396980004"
+          },
+          "paymentId": "#1237.2",
+          "kind": "REFUND",
+          "status": "SUCCESS",
+          "gateway": "manual",
+          "formattedGateway": "Manual",
+          "amountSet": {
+            "presentmentMoney": {
+              "amount": "15.0",
+              "currencyCode": "PLN"
+            },
+            "shopMoney": {
+              "amount": "15.0",
+              "currencyCode": "PLN"
+            }
+          },
+          "parentTransaction": {
+            "id": "gid://shopify/OrderTransaction/12177423532324",
+            "paymentId": "#1237.1"
+          },
+          "processedAt": "2026-09-12T18:52:39Z"
+        }
+      ],
+      "customAttributes": [],
+      "merchantBusinessEntity": {
+        "id": "gid://shopify/BusinessEntity/MTY3Njc5ODEzOTI0",
+        "primary": true,
+        "displayName": "Poland",
+        "companyName": null
+      }
+    }
+  }
+}

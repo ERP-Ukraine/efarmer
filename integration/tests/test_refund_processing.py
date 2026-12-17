@@ -1,5 +1,6 @@
 # See LICENSE file for full copyright and licensing details.
 
+from odoo import fields
 from odoo.exceptions import UserError
 from odoo.tests import tagged
 
@@ -79,7 +80,7 @@ class TestRefundProcessing(ReturnsRefundsAccountingTestBase):
 
     def _create_confirmed_order_with_invoice(
         self, product=None, qty=1, price_unit=19.84,
-        post_invoice=True, pay_invoice=True,
+        post_invoice=True, pay_invoice=True, discount=0.0, delivery_price=0.0,
     ):
         """Helper: create a confirmed SO with a posted+paid invoice.
 
@@ -100,10 +101,20 @@ class TestRefundProcessing(ReturnsRefundsAccountingTestBase):
                 'product_id': product.id,
                 'product_uom_qty': qty,
                 'price_unit': price_unit,
+                'discount': discount,
                 'tax_ids': [(6, 0, product.taxes_id.ids)],
                 'integration_external_id': 'ext-line-1',
             })],
         })
+        if delivery_price:
+            order.order_line = [(0, 0, {
+                'product_id': self.discount_product.id,
+                'product_uom_qty': 1,
+                'price_unit': delivery_price,
+                'discount': discount,
+                'tax_ids': [(5, 0, 0)],
+                'is_delivery': True,
+            })]
         order.action_confirm()
 
         invoice = order.with_company(self.company)._create_invoices(final=True)
@@ -265,6 +276,58 @@ class TestRefundProcessing(ReturnsRefundsAccountingTestBase):
             'Refund payment must use the payment method line configured on the '
             "order's external payment method, not the journal's default line.",
         )
+
+    def _map_payment_method_to_foreign_currency_journal(self, order):
+        """Point the test payment method at a bank journal whose currency differs from the order's."""
+        currency = self.currency_eur if order.currency_id != self.currency_eur else self.env.ref('base.GBP')
+        currency.active = True
+        journal = self.env['account.journal'].create({
+            'name': 'Test Foreign Currency Bank',
+            'type': 'bank',
+            'company_id': self.company.id,
+            'currency_id': currency.id,
+        })
+        (journal.inbound_payment_method_line_ids | journal.outbound_payment_method_line_ids).payment_account_id = \
+            self.bank_journal.inbound_payment_method_line_ids[:1].payment_account_id
+        self.external_payment_method.payment_journal_id = journal.id
+
+    def test_payments_keep_own_currency_on_foreign_currency_journal(self):
+        """A payment and a refund registered on a journal in another currency keep the currency and amount
+        of the imported transaction and refund, instead of converting them to the order's or the journal's
+        currency. The transaction is in a third currency, so neither conversion can go unnoticed."""
+        order, invoice = self._create_confirmed_order_with_invoice(pay_invoice=False)
+        self._map_payment_method_to_foreign_currency_journal(order)
+
+        txn_currency = self.env.ref('base.CHF')
+        txn_currency.active = True
+        self.env['res.currency.rate'].create({
+            'name': fields.Date.today(),
+            'currency_id': txn_currency.id,
+            'company_id': self.company.id,
+            'rate': 2.0,
+        })
+        txn_amount = order.currency_id._convert(invoice.amount_total, txn_currency, self.company, fields.Date.today())
+
+        txn = self.env['external.order.transaction'].create({
+            'erp_order_id': order.id,
+            'integration_id': self.integration.id,
+            'external_status': 'success',
+            'kind': 'sale',
+            'gateway': self.external_payment_method.code,
+            'amount': str(txn_amount),
+            'currency': txn_currency.name,
+        })
+        txn._validate()
+
+        self.assertEqual(txn.payment_ids.currency_id, txn_currency)
+        self.assertAlmostEqual(txn.payment_ids.amount, txn_amount, places=2)
+        self.assertEqual(invoice.amount_residual, 0.0)
+
+        refund = self._create_refund_record(order, total_amount=19.84)
+        refund._process()
+
+        self.assertEqual(refund.payment_ids.currency_id, order.currency_id)
+        self.assertAlmostEqual(refund.payment_ids.amount, refund.total_refunded_amount, places=2)
 
     def test_refund_transaction_reconciled_when_linked_after_processing(self):
         """A REFUND-kind transaction that links to a refund only AFTER the refund
@@ -669,6 +732,112 @@ class TestRefundProcessing(ReturnsRefundsAccountingTestBase):
             prices[1], 19.84, places=2,
             msg='Product line should be 19.84',
         )
+
+    # --- Amount refunded without quantity ---
+
+    @staticmethod
+    def _amount_only_line(ext_id, amount, tax=0.0):
+        return {
+            'external_line_str_id': ext_id,
+            'quantity': 0,
+            'restock_type': 'no_restock',
+            'original_unit_price': 0.0,
+            'subtotal': amount,
+            'total_tax': tax,
+        }
+
+    def test_zero_quantity_refund_credits_line_amount(self):
+        """An amount refunded on a line without quantity (e.g. a restocking fee) is credited in full, untaxed when
+        the store refunded no tax, so the refund payment settles the credit note."""
+        order, _invoice = self._create_confirmed_order_with_invoice()
+
+        refund = self._create_refund_record(order, total_amount=5.0, line_vals=[
+            self._amount_only_line('ext-line-1', 5.0),
+        ])
+        refund._process()
+
+        cn = refund.credit_note_id
+        line = cn.invoice_line_ids.filtered(lambda ln: ln.product_id == self.product)
+        self.assertEqual(line.quantity, 1)
+        self.assertFalse(line.tax_ids, 'No tax on the line when the store refunded none')
+        self.assertAlmostEqual(cn.amount_total, 5.0, places=2)
+        self.assertTrue(refund.payment_ids, 'Refund payment should be created')
+        self.assertAlmostEqual(cn.amount_residual, 0.0, places=2)
+
+    def test_zero_quantity_refund_keeps_refunded_tax(self):
+        """When the store refunded tax with the amount, the credit note line keeps the product tax."""
+        order, _invoice = self._create_confirmed_order_with_invoice()
+
+        refund = self._create_refund_record(order, total_amount=5.75, line_vals=[
+            self._amount_only_line('ext-line-1', 5.0, tax=0.75),
+        ])
+        refund._process()
+
+        cn = refund.credit_note_id
+        line = cn.invoice_line_ids.filtered(lambda ln: ln.product_id == self.product)
+        self.assertEqual(line.tax_ids, self.tax)
+        self.assertAlmostEqual(cn.amount_total, 5.75, places=2)
+        self.assertAlmostEqual(cn.amount_residual, 0.0, places=2)
+
+    def test_zero_quantity_line_with_returned_item(self):
+        """A refund mixing a returned item and an amount on another line credits both."""
+        order, _products = self._create_mismatch_order([20.0, 9.0], ['beanie', 'sugar'])
+
+        refund = self._create_refund_record(order, total_amount=23.0, line_vals=[
+            self._refund_line('beanie', 20.0),
+            self._amount_only_line('sugar', 3.0),
+        ])
+        refund._process()
+
+        cn = refund.credit_note_id
+        product_lines = cn.invoice_line_ids.filtered(lambda ln: ln.display_type == 'product')
+        self.assertEqual(sorted(product_lines.mapped('price_subtotal')), [3.0, 20.0])
+        self.assertAlmostEqual(cn.amount_total, 23.0, places=2)
+        self.assertAlmostEqual(cn.amount_residual, 0.0, places=2)
+
+    # --- Discount percentage on the invoice line ("Add Discounts as a Separate Order Lines" is off) ---
+
+    def test_invoice_line_discount_is_not_applied_again(self):
+        """The refunded amounts are net of the discount: the credit note must equal the refunded money."""
+        # An item of 20.00 sold with 10% off: (quantity, original_unit_price, subtotal)
+        cases = {
+            'price after discount (WooCommerce)': (1, 18.0, 18.0),
+            'price before discount (Shopify)': (1, 20.0, 18.0),
+            'amount without quantity': (0, 0.0, 5.0),
+        }
+        for name, (quantity, price, subtotal) in cases.items():
+            with self.subTest(name):
+                order, invoice = self._create_confirmed_order_with_invoice(price_unit=20.0, discount=10.0)
+                self.assertAlmostEqual(invoice.amount_untaxed, 18.0, places=2)
+
+                line_vals = [{
+                    'external_line_str_id': 'ext-line-1',
+                    'quantity': quantity,
+                    'restock_type': 'no_restock',
+                    'original_unit_price': price,
+                    'subtotal': subtotal,
+                }]
+                total = self._fill_line_taxes(order, line_vals)
+                refund = self._create_refund_record(order, total_amount=total, line_vals=line_vals)
+                refund._process()
+
+                self.assertAlmostEqual(refund.credit_note_id.amount_untaxed, subtotal, places=2)
+                self.assertAlmostEqual(refund.credit_note_id.amount_total, total, places=2)
+
+    def test_delivery_line_discount_is_not_applied_again(self):
+        """Same for the shipping refund: 10.00 of shipping sold with 10% off is refunded as 9.00."""
+        order, _invoice = self._create_confirmed_order_with_invoice(discount=10.0, delivery_price=10.0)
+
+        refund = self._create_refund_record(order, total_amount=9.0, line_vals=[{
+            'is_shipping': True,
+            'quantity': 1,
+            'restock_type': 'no_restock',
+            'original_unit_price': 9.0,
+            'subtotal': 9.0,
+        }])
+        refund._process()
+
+        self.assertAlmostEqual(refund.credit_note_id.amount_total, 9.0, places=2)
 
     # --- Placeholder / zero-amount ---
 

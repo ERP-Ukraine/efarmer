@@ -1,0 +1,1 @@
+Order #1237 from the test store, cancelled (reason CUSTOMER, refunded) before its first import. One line, quantity 1 at 15.00 PLN, `currentQuantity=0`; the only fulfillment order is `CLOSED` with `totalQuantity=0`; `totalPriceSet=15.0`, `currentTotalPriceSet=0.0`. Customer e-mail and order note anonymised. Expected: one line with quantity 1, total 15.00, order cancelled in Odoo.

@@ -3,8 +3,8 @@
 from .status_abstract import StatusAbstract
 
 
-# ShopifyPaymentsTransactionType — Admin GraphQL 2026-04.
-# https://shopify.dev/docs/api/admin-graphql/2026-04/enums/ShopifyPaymentsTransactionType
+# ShopifyPaymentsTransactionType — Admin GraphQL 2026-10.
+# https://shopify.dev/docs/api/admin-graphql/2026-10/enums/ShopifyPaymentsTransactionType
 # Odoo stores Char (enum keeps growing); ``to_odoo_format`` → member name (snake/lower).
 TRANSACTION_TYPE_MAP = {
     'ACH_BANK_FAILURE_DEBIT_FEE': (
@@ -150,6 +150,10 @@ TRANSACTION_TYPE_MAP = {
     'COLLECTIONS_CREDIT_REVERSAL': (
         'Collections Credit Reversal',
         'The collections_credit_reversal transaction type.',
+    ),
+    'CURRENCY_CONVERSION': (
+        'Currency Conversion',
+        'The currency_conversion transaction type.',
     ),
     'CUSTOMS_DUTY': (
         'Customs Duty',
@@ -501,6 +505,7 @@ class ShopifyPaymentsTransactionType(StatusAbstract):
     chargeback_protection_debit_reversal = 'CHARGEBACK_PROTECTION_DEBIT_REVERSAL'
     collections_credit = 'COLLECTIONS_CREDIT'
     collections_credit_reversal = 'COLLECTIONS_CREDIT_REVERSAL'
+    currency_conversion = 'CURRENCY_CONVERSION'
     customs_duty = 'CUSTOMS_DUTY'
     customs_duty_adjustment = 'CUSTOMS_DUTY_ADJUSTMENT'
     dispute_reversal = 'DISPUTE_REVERSAL'

@@ -267,6 +267,7 @@ class ShopifyWebhook(Controller, IntegrationWebhook):
         should_import, message = integration._handle_missing_order(
             external_order_id,
             data['integration_workflow_states'],
+            data['date_order'],
         )
         if should_import is not None:
             return Response(message)
@@ -284,6 +285,7 @@ class ShopifyWebhook(Controller, IntegrationWebhook):
         should_import, message = integration._handle_missing_order(
             external_order_id,
             data['integration_workflow_states'],
+            data['date_order'],
         )
         if should_import is not None:
             return Response(message)
@@ -301,6 +303,7 @@ class ShopifyWebhook(Controller, IntegrationWebhook):
         should_import, message = integration._handle_missing_order(
             external_order_id,
             data['integration_workflow_states'],
+            data['date_order'],
         )
         if should_import is not None:
             return Response(message)
@@ -318,6 +321,7 @@ class ShopifyWebhook(Controller, IntegrationWebhook):
         should_import, message = integration._handle_missing_order(
             external_order_id,
             data['integration_workflow_states'],
+            data['date_order'],
         )
         if should_import is not None:
             return Response(message)
@@ -354,6 +358,7 @@ class ShopifyWebhook(Controller, IntegrationWebhook):
         should_import, message = integration._handle_missing_order(
             external_order_id,
             data['integration_workflow_states'],
+            data['date_order'],
         )
         if should_import is not None:
             return Response(message)
@@ -411,6 +416,7 @@ class ShopifyWebhook(Controller, IntegrationWebhook):
         should_import, message = integration._handle_missing_order(
             external_order_id,
             data['integration_workflow_states'],
+            data['date_order'],
         )
         if should_import is not None:
             return Response(message)

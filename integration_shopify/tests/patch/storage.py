@@ -1426,6 +1426,68 @@ STORAGE_STR = """
                     }
                 ]
             }
+        },
+        "100511": {
+            "id": "gid://shopify/Order/100511",
+            "customer": null,
+            "email": null,
+            "phone": null,
+            "customerLocale": "en",
+            "billingAddress": null,
+            "shippingAddress": {
+                "id": "gid://shopify/MailingAddress/10000000000001",
+                "address1": "1 Example Street",
+                "address2": null,
+                "city": "Springfield",
+                "company": null,
+                "country": "United States",
+                "countryCodeV2": "US",
+                "firstName": "Jane",
+                "lastName": "",
+                "phone": "5550000001",
+                "province": null,
+                "provinceCode": null,
+                "zip": "00000"
+            },
+            "billingAddressMatchesShippingAddress": false
+        },
+        "100512": {
+            "id": "gid://shopify/Order/100512",
+            "customer": null,
+            "email": "guest@example.com",
+            "phone": "+15550000002",
+            "customerLocale": "en",
+            "billingAddress": {
+                "id": "gid://shopify/MailingAddress/10000000000002",
+                "address1": "2 Billing Street",
+                "address2": null,
+                "city": "Shelbyville",
+                "company": null,
+                "country": "United States",
+                "countryCodeV2": "US",
+                "firstName": "John",
+                "lastName": "Doe",
+                "phone": "5550000002",
+                "province": null,
+                "provinceCode": null,
+                "zip": "11111"
+            },
+            "shippingAddress": {
+                "id": "gid://shopify/MailingAddress/10000000000001",
+                "address1": "1 Example Street",
+                "address2": null,
+                "city": "Springfield",
+                "company": null,
+                "country": "United States",
+                "countryCodeV2": "US",
+                "firstName": "Jane",
+                "lastName": "",
+                "phone": "5550000001",
+                "province": null,
+                "provinceCode": null,
+                "zip": "00000"
+            },
+            "billingAddressMatchesShippingAddress": false
         }
     }
 }

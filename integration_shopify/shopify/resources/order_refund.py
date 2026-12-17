@@ -1,12 +1,12 @@
 # See LICENSE file for full copyright and licensing details.
 
-from .base import GqlDict
+from .base import ShopifyResourceRead
 
 
-class Refund(GqlDict):
+class Refund(ShopifyResourceRead):
 
     _gid_name = 'Refund'
-    _body = GqlDict._tmpl.ORDER_REFUND_BODY
+    _body = ShopifyResourceRead._tmpl.ORDER_REFUND_BODY
 
     @property
     def total_refunded_set(self):

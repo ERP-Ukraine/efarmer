@@ -8,6 +8,7 @@ from .resources_patch import (
 )
 
 from ...shopify_api import ShopifyAPIClient
+from ...shopify.resources.order_refund import Refund
 from ...shopify.shopify_graphql import ShopifyGraphQL
 from ...shopify.connection import ClientOptions
 
@@ -24,6 +25,7 @@ ShopifyGraphQLPatchTest.update_class(**{
     Shop._gid_name: Shop,
     Product._gid_name: Product,
     Order._gid_name: Order,
+    Refund._gid_name: Refund,
 })
 
 

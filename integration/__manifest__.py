@@ -2,7 +2,7 @@
 
 {
     'name': 'Odoo E-Commerce Connector Core',
-    'version': '19.0.2.4.1',
+    'version': '19.0.2.5.0',
     'category': 'Sales',
     'author': 'VentorTech',
     'website': 'https://ventor.tech',
@@ -83,6 +83,7 @@ inventory, customers & more.''',
         'views/account_move_views.xml',
         'views/account_payment_views.xml',
         'views/integration_logging_views.xml',
+        'views/integration_periodic_task_views.xml',
         'views/stock_picking_views.xml',
 
         # External

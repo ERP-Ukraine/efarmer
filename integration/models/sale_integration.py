@@ -18,7 +18,7 @@ from typing import List, Dict
 from odoo import api, fields, models, SUPERUSER_ID, _
 from odoo.exceptions import UserError, ValidationError
 from odoo.modules.registry import Registry
-from odoo.tools import ormcache, float_is_zero
+from odoo.tools import ormcache, float_is_zero, float_round, is_html_empty
 from odoo.tools.safe_eval import safe_eval
 from odoo.tools.misc import clean_context
 
@@ -48,6 +48,7 @@ INTEGRATION_MODULES = [
     'integration_magento2',
     'integration_woocommerce',
     'integration_baselinker',
+    'integration_opencart',
     'integration_queue_job',
     'queue_job'
 ]
@@ -57,6 +58,7 @@ SUPPORTED_ECOMMERCE_SYSTEMS = {
     'shopify': 'Shopify',
     'woocommerce': 'WooCommerce',
     'baselinker': 'Base',
+    'opencart': 'OpenCart',
 }
 
 EXCLUDED_MAPPING_MODELS = [
@@ -886,8 +888,8 @@ class SaleIntegration(models.Model):
     use_vat_only_company_search = fields.Boolean(
         string='Search Companies by VAT Number Only',
         help=(
-            'Enable to search companies by VAT number only. Ensure the "VAT / Reg. Number" field '
-            'is filled for use.'
+            'Search companies by VAT or registration number, including customers who did not provide '
+            'a company name. Requires the "VAT / Reg. Number" field to be set.'
         ),
     )
 
@@ -1002,6 +1004,11 @@ class SaleIntegration(models.Model):
 
     is_integration_baselinker = fields.Boolean(
         string='Is Baselinker',
+        compute='_compute_integration_type',
+    )
+
+    is_integration_opencart = fields.Boolean(
+        string='Is OpenCart',
         compute='_compute_integration_type',
     )
 
@@ -1234,6 +1241,7 @@ class SaleIntegration(models.Model):
             rec.is_integration_magento_two = rec.type_api == 'magento2'
             rec.is_integration_woocommerce = rec.type_api == 'woocommerce'
             rec.is_integration_baselinker = rec.type_api == 'baselinker'
+            rec.is_integration_opencart = rec.type_api == 'opencart'
 
     def _compute_supports_external_locations(self):
         for rec in self:
@@ -1245,7 +1253,11 @@ class SaleIntegration(models.Model):
 
     def _compute_supports_returns_refunds(self):
         for rec in self:
-            rec.supports_returns_refunds = rec.is_integration_shopify or rec.is_integration_woocommerce
+            rec.supports_returns_refunds = (
+                rec.is_integration_shopify
+                or rec.is_integration_woocommerce
+                or rec.is_integration_opencart
+            )
 
     @property
     def is_no_api(self):
@@ -1263,6 +1275,14 @@ class SaleIntegration(models.Model):
         # shopify, woocommerce --> is calculated
         self.ensure_one()
         return True
+
+    def _send_own_translations_only(self):
+        """Whether the export leaves out the languages a text is not translated to in Odoo.
+
+        By default they get the text Odoo shows instead (English): PrestaShop needs a value in every language.
+        """
+        self.ensure_one()
+        return False
 
     def _default_search_customer_fields_ids(self):
         return self.env['ir.model.fields'].sudo().search([
@@ -1755,6 +1775,36 @@ class SaleIntegration(models.Model):
 
         self.webhook_line_ids.unlink()
         return self.display_integration_notification(_('Webhooks have been deleted.'), title=title)
+
+    def _periodic_check_webhooks(self):
+        """Periodic task: fail when a webhook of the store is disabled or removed on the store side.
+
+        Stores turn webhooks off after failed deliveries without telling anyone; the failed job is the alert.
+        Muted webhooks are skipped.
+
+        :return: False when the store has no webhooks to check, True when all are active
+        """
+        self.ensure_one()
+        lines = self.webhook_line_ids.filtered('is_active')
+
+        if not lines:
+            return False
+
+        statuses = self.adapter.get_webhook_statuses(lines.mapped('external_ref'))
+        broken = lines.filtered(lambda line: statuses.get(line.external_ref) != 'active')
+
+        if broken:
+            removed = _('removed')
+            webhooks = ', '.join('%s (%s)' % (line.name, statuses.get(line.external_ref) or removed) for line in broken)
+            es.raise_error(
+                err_code='E525',
+                err_msg=_(
+                    'Webhooks of store "%(store)s" are not active in the store: %(webhooks)s. Changes made in the '
+                    'store do not reach Odoo. Fix the cause, then click "Create Webhooks" on the store.'
+                ) % {'store': self.name, 'webhooks': webhooks},
+            )
+
+        return True
 
     def create_integration_webhook_lines(self, data_dict):
         vals_list = list()
@@ -3199,11 +3249,7 @@ class SaleIntegration(models.Model):
             # Create a new variable with the product in the context of the company
             product_company = product.with_company(company)
 
-            bom = self.env['mrp.bom'].with_company(company)._bom_find(
-                products=product_company,
-                company_id=company.id,
-                bom_type='normal'
-            ).get(product_company)
+            bom = product_company._get_producible_bom()
 
             if not bom:
                 available_product_qty = getattr(product_company.with_context(**context), qty_field)
@@ -3236,34 +3282,29 @@ class SaleIntegration(models.Model):
             ) % (location.display_name, location.id))
 
             # We'll keep track of each component's “maximum possible batches”
-            # and then find the minimum of these across all BOM lines.
+            # and then find the minimum of these across all components.
             min_possible_batches_for_location = None
 
-            __, bom_line_data = bom.explode(product_company, 1.0)
+            component_qty = product_company._get_bom_component_qty(bom)
 
-            for bom_line, line_data in bom_line_data:
-                component = bom_line.product_id.with_company(company)
+            for component, required_qty in component_qty.items():
+                component = component.with_company(company)
                 component_uom = component.uom_id
                 component_uom_name = component_uom.display_name
 
-                required_qty = float(line_data.get('qty', 0.0) or 0.0)
                 available_component_qty = float(getattr(component.with_context(**context), qty_field) or 0.0)
 
-                bom_line_uom_name = bom_line.product_uom_id.display_name
                 report.append(_(
-                    '\t  • BOM Line:\n'
                     '\t  • Component Name: %s (ID: %s)\n'
                     '\t  • Component Qty: %s\n'
                     '\t  • Component UOM: %s\n'
-                    '\t  • BOM Line Qty: %s\n'
-                    '\t  • BOM Line UOM: %s'
+                    '\t  • Required Qty (all BOM lines, in Component UOM): %s'
                 ) % (
                     component.display_name,
                     component.id,
                     available_component_qty,
                     component_uom_name,
                     required_qty,
-                    bom_line_uom_name,
                 ))
 
                 # 1) Skip services and consu without BOM
@@ -3306,25 +3347,10 @@ class SaleIntegration(models.Model):
                     min_possible_batches_for_location = 0
                     break
 
-                # 5) UoM conversion to BOM line UoM if different
-                if bom_line.product_uom_id != component.uom_id:
-                    original_available_component_qty = available_component_qty
-                    available_component_qty = component.uom_id._compute_quantity(
-                        available_component_qty, bom_line.product_uom_id,
-                    )
-                    report.append(_(
-                        '\tComponent has a different UOM than the BOM line.\n'
-                        '\t  • Converted UOM: %s → %s\n'
-                        '\t  • Converted value: %s → %s'
-                    ) % (
-                        component_uom_name,
-                        bom_line_uom_name,
-                        original_available_component_qty,
-                        available_component_qty
-                    ))
-
-                # 6) Integer batches, like in the base method
-                possible_batches = available_component_qty // required_qty
+                # 5) Integer batches, like in the base method
+                possible_batches = float_round(
+                    available_component_qty / required_qty, precision_digits=0, rounding_method='DOWN',
+                )
 
                 # Update our min_possible_batches across all lines
                 if min_possible_batches_for_location is None:
@@ -5185,7 +5211,7 @@ class SaleIntegration(models.Model):
         job = self \
             .with_context(**context) \
             .with_delay(**job_kwargs) \
-            .fetch_order_by_id(external_order_id, raise_error=True)
+            .fetch_order_by_id_and_report(external_order_id)
 
         return job
 
@@ -5257,10 +5283,61 @@ class SaleIntegration(models.Model):
         return input_file._build_and_run_order_pipeline(pipeline_data)
 
     def fetch_order_by_id(self, external_order_id: str, raise_error: bool = False):
-        self.ensure_one()
-
         # Always a recordset return type, so callers can safely ``|=`` the result even when
         # nothing is imported (an empty recordset is falsy, so ``if not result`` still works).
+        return self._receive_order_by_id(external_order_id, raise_error)[0]
+
+    def fetch_order_by_id_and_report(self, external_order_id: str):
+        """
+        Queue job: import one order. The job result says whether the order was received or why it was skipped.
+
+        Args:
+            external_order_id (str): The order ID in the store.
+
+        Returns:
+            str: The outcome, ready to show in the job result.
+        """
+        input_file, skip_reason = self._receive_order_by_id(external_order_id, raise_error=True)
+
+        if input_file:
+            outcome = _('The order %s was received.') % external_order_id
+        else:
+            reason = skip_reason or _('it does not match the store connection filters.')
+            outcome = _('The order %(order)s was not imported: %(reason)s') % {
+                'order': external_order_id,
+                'reason': reason,
+            }
+
+        return f'{self.name}: {outcome}'
+
+    def _verify_order_filters(self, order_data: dict) -> tuple[bool, str]:
+        """
+        Check a received order against the filters of the store connection. A connector with its own
+        filters overrides it.
+
+        Args:
+            order_data (dict): The order as received from the adapter.
+
+        Returns:
+            tuple: (passed, reason). The reason says why the order does not pass, empty when it does.
+        """
+        return True, ''
+
+    def _receive_order_by_id(self, external_order_id: str, raise_error: bool = False):
+        """
+        Receive one order from the store and create its input file.
+
+        Args:
+            external_order_id (str): The order ID in the store.
+            raise_error (bool): Raise when the store has no such order instead of returning an empty result.
+
+        Returns:
+            tuple: (input file recordset, the reason the order was skipped or None). With raise_error the input
+            file is empty only when the integration filters skipped the order. The reason is empty when the
+            filters do not say why.
+        """
+        self.ensure_one()
+
         empty = self.env['sale.integration.input.file']
 
         input_data = self.adapter.receive_order(external_order_id)
@@ -5280,7 +5357,7 @@ class SaleIntegration(models.Model):
 
             if raise_error:
                 raise es.ApiImportError(message)
-            return empty
+            return empty, None
 
         filtered_input_data = self.filter_received_orders([input_data])
 
@@ -5288,7 +5365,8 @@ class SaleIntegration(models.Model):
         # so it never raises -- it just imports nothing.
         if not filtered_input_data:
             _logger.info('%s: Order with code=%s skipped by integration filter-rules!', self.name, external_order_id)
-            return empty
+            __, reason = self._verify_order_filters(input_data)
+            return empty, reason
 
         # Create input file from received data
         input_file = self._create_input_file_from_received_data(filtered_input_data[0])
@@ -5299,7 +5377,7 @@ class SaleIntegration(models.Model):
             input_file,
             external_order_id,
         )
-        return input_file
+        return input_file, None
 
     def create_product_by_id_with_delay(self, external_product_id: str):
         """
@@ -5461,9 +5539,14 @@ class SaleIntegration(models.Model):
             )
             return False
 
+        # The products whose stock the real-time export sends
+        stock_domain = ['|', ('is_storable', '=', True), ('is_kits', '=', True)]
+        if self.update_stock_for_manufacture_boms:
+            stock_domain = ['|', ('bom_ids.type', 'in', ['normal', 'subcontract'])] + stock_domain
+
         products = self.env['product.product'].search([
             ('type', '=', 'consu'),
-            ('is_storable', '=', True),
+            *stock_domain,
             ('integration_ids.id', '=', self.id),
             ('exclude_from_synchronization', '=', False),
             ('exclude_from_synchronization_stock', '=', False),
@@ -7227,6 +7310,11 @@ class SaleIntegration(models.Model):
             log_level=log_level,
         )
 
+    def _log_webhook_skip(self, message: str):
+        """Write why an order webhook did nothing to the server log and, when enabled, to integration.logging."""
+        self.ensure_one()
+        self.env['integration.logging'].write_log(self, 'webhook', 'order_skipped', message, log_level='info')
+
     def action_open_price_preview(self):
         raise NotImplementedError
 
@@ -7272,15 +7360,15 @@ class SaleIntegration(models.Model):
         self,
         external_order_id: str,
         integration_workflow_states: list,
-        date_order: str = None,
+        date_order: str,
     ):
         """
         Handle the common logic for checking if an order exists and deciding whether to import it.
 
         Args:
-            integration: The integration instance
             external_order_id: The external order ID
-            data: The pipeline data
+            integration_workflow_states: The order statuses
+            date_order: The order creation date for the cut-off check, None when the platform has none
 
         Returns:
             tuple: (should_import, response_message) where should_import is a boolean
@@ -7289,8 +7377,8 @@ class SaleIntegration(models.Model):
         """
         # Check if orders can be imported
         if not self.is_order_import_enabled:
-            message = f'Order import is disabled for self {self.name} or integration is not active.'
-            _logger.info(message)
+            message = f'Order import is disabled for integration {self.name} or integration is not active.'
+            self._log_webhook_skip(message)
             return False, message
 
         # Check if order exists in the system
@@ -7300,7 +7388,7 @@ class SaleIntegration(models.Model):
             # Order doesn't exist, check if it should be imported based on status
             if not self.is_importable_order_status(integration_workflow_states):
                 message = f'Order with code={external_order_id} is not in the expected status for import.'
-                _logger.info(message)
+                self._log_webhook_skip(message)
                 return False, message
 
             # Check cut-off date if configured
@@ -7309,7 +7397,7 @@ class SaleIntegration(models.Model):
                     f'Order with code={external_order_id} was created before the cut-off date '
                     f'({self.orders_cut_off_datetime}). Order creation date: {date_order}.'
                 )
-                _logger.info(message)
+                self._log_webhook_skip(message)
                 return False, message
 
             # Order doesn't exist but status matches import filters, trigger import
@@ -7323,7 +7411,8 @@ class SaleIntegration(models.Model):
         Gets translations of the specified field from the record and maps them to external integration language codes.
         :param record: Odoo record (e.g., product.template) from which we read the field.
         :param field_name: Name of the field to translate.
-        :return: Dictionary in format {'language': {'ext_lang_code': 'Value'}}
+        :return: Dictionary in format {'language': {'ext_lang_code': 'Value'}}. With `_send_own_translations_only()`
+            it has the store language and only those other languages the field has its own text in.
         """
         self.ensure_one()
 
@@ -7337,6 +7426,13 @@ class SaleIntegration(models.Model):
         language_mappings = self.env['integration.res.lang.mapping'].search([
             ('integration_id', '=', self.id),
         ])
+
+        if field_name and self._send_own_translations_only():
+            store_lang_code = self.get_adapter_lang_code()
+            own_langs = self._get_own_translation_langs(record, field_name, language_mappings.language_id)
+            language_mappings = language_mappings.filtered(
+                lambda x: x.external_language_id.code == store_lang_code or x.language_id in own_langs
+            )
 
         translations = {}
         for mapping in language_mappings:
@@ -7352,6 +7448,33 @@ class SaleIntegration(models.Model):
             translations[external_code] = value
 
         return {'language': translations}
+
+    def _get_own_translation_langs(self, record: models.Model, field_name: str, languages: models.Model):
+        """Return those of the `res.lang` records the field has its own text in, without Odoo's fallback to English.
+
+        A field that is not translated has one value for every language, so all of them are returned.
+        """
+        field = record._fields[field_name]
+
+        # A variant has no texts of its own: its name is stored on the template
+        while field.related and not field.store:
+            path, __, field_name = field.related.rpartition('.')
+            record = record.mapped(path)[:1]
+            field = record._fields[field_name]
+
+        if not (field.store and field.translate):
+            return languages
+
+        if not record:
+            return languages.browse()
+
+        # Only `items()` is safe here: since Odoo 20 `in` and `get()` fall back to English too
+        translations = field._get_stored_translations(record) or {}
+
+        # A cleared HTML translation keeps an empty paragraph, like `<p><br></p>`
+        own_codes = {code for code, text in translations.items() if not is_html_empty(text)}
+
+        return languages.filtered(lambda x: x.code in own_codes)
 
     def _is_specific_price_duplicate_validation_enabled(self):
         return False

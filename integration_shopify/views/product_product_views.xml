@@ -9,6 +9,10 @@
             <xpath expr="//group[@name='store_specific_settings_variant']" position="inside">
                 <group name="shopify_settings" string="Shopify Specific Settings">
                     <field name="continue_selling_without_stock"/>
+                    <field name="shopify_variant_sale_channel_ids"
+                           widget="many2many_tags"
+                           domain="[('integration_id.type_api', '=', 'shopify'), ('external_id', '!=', 'no_channel')]"
+                           options="{'no_create': True, 'no_create_edit': True}"/>
                 </group>
             </xpath>
             <xpath expr="//group[@name='product_variant_images']/div[1]" position="inside">
@@ -27,6 +31,14 @@
         <field name="inherit_id" ref="integration.product_normal_form_view_integration"/>
         <field name="priority">99</field>
         <field name="arch" type="xml">
+            <group name="product_variant_images" position="before">
+                <group name="shopify_variant_settings" string="Shopify Specific Settings">
+                    <field name="shopify_variant_sale_channel_ids"
+                           widget="many2many_tags"
+                           domain="[('integration_id.type_api', '=', 'shopify'), ('external_id', '!=', 'no_channel')]"
+                           options="{'no_create': True, 'no_create_edit': True}"/>
+                </group>
+            </group>
             <xpath expr="//group[@name='product_variant_images']/div[1]" position="inside">
                 <div class="alert alert-warning" role="alert">
                     <i class="fa fa-warning me-1" title="Warning"/>

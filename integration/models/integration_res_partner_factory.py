@@ -68,6 +68,11 @@ class IntegrationResPartnerFactory(models.TransientModel):
     def customer_id(self):
         return self.customer_proxy.partner_id
 
+    @property
+    def uses_manual_mapping(self):
+        """A guest has no customer id in the store to map, so its contact is created from the order."""
+        return bool(self.integration_id.use_manual_customer_mapping and self.customer_proxy.external_id)
+
     def _log_factory_trace(self, event_name, message):
         """Write a customer-type log linked to the source input file if available."""
         input_file = self.input_file_id
@@ -195,18 +200,26 @@ class IntegrationResPartnerFactory(models.TransientModel):
 
             # Update company-related fields from billing data if available
             company_name = billing_data.get('company_name', '')
+            company_reg_number = billing_data.get('company_reg_number', '')
             if company_name:
                 customer_data['company_name'] = company_name
-                customer_data['company_reg_number'] = billing_data.get('company_reg_number', '')
                 # Get the country or country_code from the billing data to validation VAT for the company
                 customer_data['country'] = billing_data.get('country', '')
                 customer_data['country_code'] = billing_data.get('country_code', '')
+
+            # The VAT can identify a company even when the store sends no company name
+            if company_name or company_reg_number:
+                customer_data['company_reg_number'] = company_reg_number
+
+            # Compare names the way they are saved: extra spaces are collapsed in the contact name
+            customer_name = ' '.join(str(customer_data.get('person_name', '')).split()).lower()
+            billing_name = ' '.join(str(billing_data.get('person_name', '')).split()).lower()
 
             # Update customer data with billing data if email and person_name matches (assume that the person who is
             # placing the order is the same as the person who is being billed)
             if (
                 str(customer_data.get('email', '')).lower() == str(billing_data.get('email', '')).lower() and  # NOQA
-                str(customer_data.get('person_name', '')).lower() == str(billing_data.get('person_name', '')).lower()
+                customer_name == billing_name
             ):
                 for field in FIELDS_TO_COPY:
                     customer_data[field] = billing_data.get(field, '')
@@ -244,7 +257,7 @@ class IntegrationResPartnerFactory(models.TransientModel):
         customer = self.integration_id.default_customer
 
         if self.customer_proxy:
-            if self.integration_id.use_manual_customer_mapping:
+            if self.uses_manual_mapping:
                 customer = self.customer_proxy.get_customer()
             else:
                 customer = self.customer_proxy.get_or_create_partner()
@@ -263,6 +276,18 @@ class IntegrationResPartnerFactory(models.TransientModel):
             shipping = self.shipping_proxy._get_or_create_address()
         else:
             shipping = customer
+
+        # Odoo applies no fiscal position when the customer has no country. Copy only the country: the billing or
+        # shipping address may belong to another person. The VAT is not re-checked, but Odoo re-formats a stored Tax
+        # ID for the country. Used by the order import and the customer import.
+        country = billing.country_id or shipping.country_id
+        if not customer.country_id and country:
+            customer.with_context(no_vat_validation=True).country_id = country
+            self._log_factory_trace(
+                'Customer country set',
+                f'Customer "{customer.display_name}" (ID: {customer.id}) has no country '
+                f'→ set "{country.name}" from its billing or shipping address',
+            )
 
         additional = self.env['res.partner']
         for proxy in additional_proxies:
@@ -363,12 +388,7 @@ class IntegrationResPartnerFactory(models.TransientModel):
             )
 
         # Handle manual partner mapping enabled case.
-        if self.integration_id.use_manual_customer_mapping and not self.customer_proxy.get_customer(False):
-            # If customer is not found in the order - skip sending notifications and apply
-            # "Default customer" to the order
-            if not self.customer_proxy.external_id:
-                return True
-
+        if self.uses_manual_mapping and not self.customer_proxy.get_customer(False):
             # Notify about the failure in mapping customers
             self._notify_about_missed_customer_mapping()
 

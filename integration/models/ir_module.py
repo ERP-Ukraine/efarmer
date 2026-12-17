@@ -11,6 +11,7 @@ INTEGRATION_MODULES = [
     'integration_shopify',
     'integration_woocommerce',
     'integration_baselinker',
+    'integration_opencart',
     'integration_monitoring',
 ]
 

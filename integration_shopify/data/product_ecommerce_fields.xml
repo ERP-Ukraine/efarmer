@@ -316,7 +316,7 @@ value = {odoo_name: False}
 
 if product.category:
     TaxonomyCategory = env['external.taxonomy.category']
-    category = TaxonomyCategory.find_category(product.category.to_odoo_format(), raise_if_not_found=True)
+    category = TaxonomyCategory.find_category(integration, product.category.to_odoo_format(), raise_if_not_found=True)
     value[odoo_name] = category.id
             </field>
             <field name="export_script">
@@ -391,6 +391,8 @@ value = {}
         </record>
 
         <!-- Product Variant Fields -->
+        <!-- `barcode` is deprecated since Shopify API 2026-10 (replaced by `barcodes`): only the first barcode is
+             read and written. Still works; no removal date is announced. -->
         <record id="shopify_ecommerce_field_variant_barcode" model="product.ecommerce.field">
             <field name="name">Product Variant Barcode</field>
             <field name="technical_name">barcode</field>
@@ -793,6 +795,48 @@ if inventory_policy == 'from_template':
 value = {
     'inventoryPolicy': inventory_policy,
 }
+            </field>
+        </record>
+
+        <record id="shopify_ecommerce_field_variant_sale_channels" model="product.ecommerce.field">
+            <field name="name">Product Variant Sales Channels</field>
+            <field name="technical_name">variant_sale_channels</field>
+            <field name="type_api">shopify</field>
+            <field name="odoo_model_id" ref="product.model_product_product"/>
+            <field name="odoo_field_id" ref="integration_shopify.field_product_product__shopify_variant_sale_channel_ids"/>
+            <field name="mapping_active_by_default" eval="False"/>
+            <field name="is_default" eval="True"/>
+            <field name="default_for_update" eval="True"/>
+            <field name="default_for_import" eval="True"/>
+            <field name="trackable_fields_ids" eval="[(6, 0, (ref('integration_shopify.field_product_product__shopify_variant_sale_channel_ids'),))]"/>
+            <field name="import_script">
+value = {}
+if VARIANTS_COUNT &gt;= 2:
+    template_data, variant_data = external_data
+    publications = integration._get_variant_publications(template_data['id'])
+    variant_id = integration.adapter.gql.ProductVariant.set(**variant_data).id_str
+
+    if variant_id in publications:
+        value = {
+            field.get_odoo_field_name(): variant._shopify_variant_channels_command(
+                integration.id, publications[variant_id]
+            ),
+        }
+            </field>
+            <field name="export_script">
+if VARIANTS_COUNT &lt; 2:
+    value = {'variant_sale_channels': None}
+else:
+    channels = variant.shopify_variant_sale_channel_ids.filtered(
+        lambda c: c.integration_id.id == integration.id and c.external_id != 'no_channel'
+    )
+    known_channels = env['external.sale.channel'].search([
+        ('integration_id', '=', integration.id), ('external_id', '!=', 'no_channel'),
+    ])
+    value = {
+        'variant_sale_channels': list(channels.mapped('external_id')),
+        'variant_known_sale_channels': list(known_channels.mapped('external_id')),
+    }
             </field>
         </record>
 

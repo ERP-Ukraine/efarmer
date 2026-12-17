@@ -43,6 +43,11 @@ class LineItem(GqlDict):
         return self['currentQuantity'] or 0
 
     @property
+    def original_quantity(self):
+        self.ensure_one()
+        return self['quantity'] or 0
+
+    @property
     def tax_lines(self):
         self.ensure_one()
         return [self._env.TaxLine.set(**x) for x in (self['taxLines'] or [])]
@@ -107,7 +112,14 @@ class OrderLineItem(LineItem):
     def taxable_base(self):
         """Line total Shopify computed its tax lines on: subtotal minus discount allocations."""
         self.ensure_one()
-        return round(self.price * self.current_quantity - self.discount_amount, 2)
+        return round(self.price * self.base_quantity - self.discount_amount, 2)
+
+    @property
+    def base_quantity(self):
+        """Quantity the line's discount allocations, duties and tax lines were given for. Cancelling an order drops
+        currentQuantity to 0 but keeps those amounts, so a cancelled order uses the original quantity."""
+        self.ensure_one()
+        return self.original_quantity if self.order.is_cancelled else self.current_quantity
 
     @property
     def current_quantity_tmp(self):
@@ -151,9 +163,9 @@ class OrderLineItem(LineItem):
         self.ensure_one()
 
         discount_allocations = self.discount_allocations
-        current_quantity = self.current_quantity
+        base_quantity = self.base_quantity
 
-        if not discount_allocations or not current_quantity:
+        if not discount_allocations or not base_quantity:
             return {}
 
         use_customer_currency = self.props.use_customer_currency
@@ -162,7 +174,7 @@ class OrderLineItem(LineItem):
         amount = self.discount_amount
 
         if amount:
-            amount_ = round(amount * requested_quantity / current_quantity, 4)
+            amount_ = round(amount * requested_quantity / base_quantity, 4)
 
             result.update(
                 discount_amount=amount_,
@@ -180,7 +192,7 @@ class OrderLineItem(LineItem):
                 continue
             discount_allocations_data.append({
                 'code': allocation.discount_application,
-                'discount_amount': round(alloc_amount * requested_quantity / current_quantity, 4),
+                'discount_amount': round(alloc_amount * requested_quantity / base_quantity, 4),
                 'discount_amount_tax_incl': 0,
             })
         if discount_allocations_data:
@@ -193,11 +205,11 @@ class OrderLineItem(LineItem):
         (a line may be split across locations) the same way as discount allocations."""
         self.ensure_one()
 
-        current_quantity = self.current_quantity
+        base_quantity = self.base_quantity
 
         # When `dutiesIncluded` is set, duties are already part of the product prices,
         # so a separate duty line would double-count them.
-        if self.order.duties_included or not current_quantity:
+        if self.order.duties_included or not base_quantity:
             return []
 
         use_customer_currency = self.props.use_customer_currency
@@ -219,7 +231,7 @@ class OrderLineItem(LineItem):
                 ]
             result.append({
                 'id': duty.id_str,
-                'amount': round(amount * requested_quantity / current_quantity, 4),
+                'amount': round(amount * requested_quantity / base_quantity, 4),
                 'taxes': taxes,
             })
 

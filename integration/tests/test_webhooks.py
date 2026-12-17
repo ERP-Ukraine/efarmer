@@ -5,6 +5,7 @@ from unittest.mock import Mock, PropertyMock, patch
 from odoo.tests import tagged
 
 from .config.integration_init import OdooIntegrationInit
+from ..controllers.utils import _describe_webhook_sender
 
 
 @tagged('post_install', '-at_install', 'test_integration_webhooks')
@@ -42,3 +43,13 @@ class TestIntegrationWebhooks(OdooIntegrationInit):
         adapter.unlink_existing_webhooks.assert_called_once_with(['101'])
         self.assertFalse(self.webhook_1.exists())
         self.assertTrue(self.webhook_2.exists())
+
+    def test_logged_webhook_sender_has_no_secrets(self):
+        request = Mock()
+        request.httprequest.headers = {
+            'X-Hook': 'actionUpdateQuantity', 'X-Secure-Key': 'secret', 'X-Shopify-Hmac-Sha256': 'secret',
+            'X-Wc-Webhook-Signature': 'secret',
+        }
+
+        with patch('odoo.addons.integration.controllers.utils.request', request):
+            self.assertEqual(_describe_webhook_sender(), 'X-Hook: actionUpdateQuantity')

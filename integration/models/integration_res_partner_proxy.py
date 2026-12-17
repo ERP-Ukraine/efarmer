@@ -8,6 +8,7 @@ from odoo import api, fields, models, tools, _
 from odoo.modules.registry import Registry
 from odoo.tools import escape_psql
 
+from ..exceptions import ErrorStore as es
 from .sale_integration import SEARCH_CUSTOMER_FIELDS
 
 
@@ -352,7 +353,13 @@ class IntegrationResPartnerProxy(models.TransientModel):
             value = values.get(key, '')
 
             if not value:
-                domain.append((key, 'in', ['', False]))
+                # Since Odoo 19 '' in a many2one domain is a name search on the related record:
+                # ('parent_id', 'in', ['', False]) would also match contacts of a company.
+                field = self.env['res.partner']._fields.get(key)
+                if field and field.type == 'many2one':
+                    domain.append((key, '=', False))
+                else:
+                    domain.append((key, 'in', ['', False]))
                 continue
 
             # Escape ilike values
@@ -434,6 +441,57 @@ class IntegrationResPartnerProxy(models.TransientModel):
         self.partner_id = partner
         return partner
 
+    def _resolve_company_by_vat(self) -> bool:
+        """
+        Store the company found by VAT on the proxy, so the usual company flow applies to it.
+        Only the customer is resolved: order addresses stay attached to the customer.
+
+        Returns:
+            bool: True when a company was found and stored on the proxy.
+        """
+        if self.company_name or self.company_partner_id:
+            return False
+
+        if not (
+            self.normalized_company_reg_number
+            and self.integration_id.customer_company_vat_field
+            and self.integration_id.use_vat_only_company_search
+        ):
+            return False
+
+        vat_field = self.integration_id.customer_company_vat_field
+        domain = [
+            (vat_field.name, 'in', [self.company_reg_number, self.normalized_company_reg_number]),
+            ('is_company', '=', True),
+            ('company_id', 'in', [self.company_id.id, False]),
+        ]
+        companies = self.env['res.partner'].search(domain, limit=2)
+
+        if len(companies) > 1:
+            es.raise_error(
+                err_code='E115',
+                err_msg=_(
+                    'Cannot determine the company for VAT number "%(vat)s": several companies match '
+                    '(IDs: %(ids)s). Merge the duplicate companies, or turn off '
+                    '"Search Companies by VAT Number Only".'
+                ) % {
+                    'vat': self.normalized_company_reg_number,
+                    'ids': ', '.join(str(company.id) for company in companies),
+                },
+                support_contact=False,
+            )
+
+        if not companies:
+            self._log_partner_trace(
+                'Company not found by VAT',
+                f'Search domain: {domain}\n→ No match found, the contact stays individual',
+            )
+            return False
+
+        self.company_partner_id = companies
+        self.company_name = companies.name
+        return True
+
     @api.model
     def get_or_create_partner(self) -> models.Model:
         """
@@ -448,6 +506,8 @@ class IntegrationResPartnerProxy(models.TransientModel):
         Returns:
             models.Model: The retrieved or created partner instance.
         """
+        self._resolve_company_by_vat()
+
         # Try to get compatible mapped partner
         partner = self._get_compatible_mapped_partner()
         if partner:
@@ -526,6 +586,26 @@ class IntegrationResPartnerProxy(models.TransientModel):
                 f'"{self.company_id.name}"',
             )
             return False
+
+        # B2C customers must always resolve to a standalone individual contact.
+        # `skip_individual_contacts` only applies when company information is available.
+        if not self.company_name:
+            if (
+                mapped_partner.is_company
+                or mapped_partner.parent_id
+                or mapped_partner.type != 'contact'
+            ):
+                self._log_partner_trace(
+                    'Mapped partner incompatible',
+                    f'B2C customer has no company, but mapped partner '
+                    f'"{mapped_partner.display_name}" is not a standalone contact '
+                    f'(is_company={mapped_partner.is_company}, '
+                    f'parent_id={mapped_partner.parent_id.id or False}, '
+                    f'type={mapped_partner.type})',
+                )
+                return False
+
+            return True
 
         # Mapped partner is company, but we're creating individual contact
         if mapped_partner.is_company and not skip_individual:
@@ -767,6 +847,11 @@ class IntegrationResPartnerProxy(models.TransientModel):
         company_vals.update(self._get_vat())
 
         return company_vals
+
+    @property
+    def normalized_company_reg_number(self) -> str:
+        """Company registration number without spaces and hyphens."""
+        return (self.company_reg_number or '').replace(' ', '').replace('-', '')
 
     def _get_or_create_company(self):
         _logger.info(
@@ -1086,7 +1171,7 @@ class IntegrationResPartnerProxy(models.TransientModel):
 
         # Manual mapping explicitly defines the customer and must take precedence over
         # automatic company resolution, including company-only mode.
-        if self.integration_id.use_manual_customer_mapping:
+        if self.factory_id.uses_manual_mapping:
             address_candidate = partner
         elif self.integration_id.skip_individual_contacts and self.company_name:
             address_candidate = self._get_or_create_company_contact()
@@ -1202,7 +1287,7 @@ class IntegrationResPartnerProxy(models.TransientModel):
         # If manual customer mapping is enabled and a company is present on the address, we
         # skip processing the company. This is because, with manual mapping, we retrieve the
         # partner from the mapping and do not add a company to it.
-        if self.company_name and not self.integration_id.use_manual_customer_mapping:
+        if self.company_name and not self.factory_id.uses_manual_mapping:
             company = self._get_or_create_company_contact()
             address_vals['parent_id'] = company.id
 
@@ -1294,10 +1379,7 @@ class IntegrationResPartnerProxy(models.TransientModel):
         vals = {}
 
         company_vat_field = self.integration_id.customer_company_vat_field
-        company_reg_number = self.company_reg_number or ''
-        if company_reg_number:
-            company_reg_number = company_reg_number.replace(' ', '').replace('-', '')
-
+        company_reg_number = self.normalized_company_reg_number
         if not company_vat_field or not company_reg_number:
             return vals
 

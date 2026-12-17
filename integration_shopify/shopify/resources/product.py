@@ -11,6 +11,7 @@ class Product(ShopifyResourceUpdate, ProductMixin):
     _body = ShopifyResourceUpdate._tmpl.PRODUCT_BODY
 
     PRODUCT_GET_VARIANTS_BODY = ShopifyResourceUpdate._tmpl.PRODUCT_GET_VARIANTS_BODY
+    PRODUCT_GET_VARIANT_PUBLICATIONS_BODY = ShopifyResourceUpdate._tmpl.PRODUCT_GET_VARIANT_PUBLICATIONS_BODY
     PRODUCT_GET_ATTRIBUTES_BODY = ShopifyResourceUpdate._tmpl.PRODUCT_GET_ATTRIBUTES_BODY
 
     MUTATION_CREATE = ShopifyResourceUpdate._tmpl.MUTATION_CREATE_PRODUCT_ASYNCHRONOUS
@@ -166,6 +167,46 @@ class Product(ShopifyResourceUpdate, ProductMixin):
             variant_list.extend(result_['variants'])
 
         self['variants'].extend(variant_list)
+
+        return result
+
+    def get_variant_publications(self) -> dict:
+        """
+        Read the publications every variant of the product is published on.
+
+        :return: {variant id as string: set of publication ids as strings}
+        """
+        self.ensure_one()
+
+        result = {}
+        after = ''
+
+        while True:
+            query = 'query { %s(id: "%s") { %s } }' % (
+                self._request_name,
+                self.gid,
+                self.PRODUCT_GET_VARIANT_PUBLICATIONS_BODY % after,
+            )
+            response = self.execute(query)
+            product = response['data'][self._request_name]
+
+            # Shopify answers null for a product that was deleted in the store
+            if not product:
+                return {}
+
+            variants = product['variants']
+
+            for variant in variants['nodes']:
+                publications = variant['resourcePublicationsV2']['nodes']
+                result[self.parse_int_to_str(variant['id'])] = {
+                    self.parse_int_to_str(x['publication']['id']) for x in publications
+                }
+
+            page_info = variants['pageInfo']
+            if not page_info['hasNextPage']:
+                break
+
+            after = f', after: "{page_info["endCursor"]}"'
 
         return result
 

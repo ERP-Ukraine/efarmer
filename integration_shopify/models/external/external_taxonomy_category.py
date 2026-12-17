@@ -84,18 +84,19 @@ class ExternalTaxonomyCategory(models.Model):
                 rec.write(vals)
 
     @api.model
-    def find_category(self, category_data, raise_if_not_found: bool = False):
+    def find_category(self, integration, category_data, raise_if_not_found: bool = False):
         category = self.search([
+            ('integration_id', '=', integration.id),
             ('code', '=', category_data['id']),
         ], limit=1)
 
         if not category and raise_if_not_found:
             raise es.NoExternal(
                 _(
-                    'Taxonomy Category "%s" (code: %s) not found.\n'
-                    'Please import Master Data or run "Import Taxonomy Categories" '
-                    'from the integration Testing tab first.'
-                ) % (category_data['name'], category_data['id'])
+                    'Taxonomy Category "%s" (code: %s) not found for integration "%s".\n'
+                    'Please import Master Data for this integration or run "Import Taxonomy Categories" '
+                    'from its Testing tab first.'
+                ) % (category_data['name'], category_data['id'], integration.name)
             )
 
         return category
